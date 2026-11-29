@@ -447,13 +447,7 @@ func buildOpenAIWSHTTPBridgeFailedEvent(responseID, model string, createdAt int6
 	if errorType == "" {
 		errorType = strings.TrimSpace(gjson.GetBytes(source, "response.error.type").String())
 	}
-	code := strings.TrimSpace(gjson.GetBytes(source, "error.code").String())
-	if code == "" {
-		code = strings.TrimSpace(gjson.GetBytes(source, "response.error.code").String())
-	}
-	if code == "" {
-		code = "upstream_error"
-	}
+	code := openAIResponsesClientErrorCode(source)
 	message := extractOpenAISSEErrorMessage(source)
 	if message == "" {
 		message = strings.TrimSpace(fallbackMessage)
@@ -969,7 +963,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			return nil
 		}
 		clientMessage := buildOpenAIWSHTTPBridgeFailedEvent(responseID, originalModel, createdAtStamper.Value(), bareErrorPayload, bareErrorMessage)
-		if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(clientMessage); changed {
+		if rewritten, changed := normalizeOpenAIStreamClientErrorCode(clientMessage, "response.failed"); changed {
 			clientMessage = rewritten
 		}
 		messages := append(pendingClientMessages, clientMessage)
@@ -1156,7 +1150,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		// 仍使用未改写的 upstreamMessage。
 		clientMessage := upstreamMessage
 		if eventType == "error" || eventType == "response.failed" {
-			if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(clientMessage); changed {
+			if rewritten, changed := normalizeOpenAIStreamClientErrorCode(clientMessage, eventType); changed {
 				clientMessage = rewritten
 			}
 		}

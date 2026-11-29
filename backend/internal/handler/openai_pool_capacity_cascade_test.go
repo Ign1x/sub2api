@@ -312,3 +312,42 @@ func TestPoolCapacityTwoLayersNeverReplayAfterSemanticOutput(t *testing.T) {
 	require.Zero(t, firstRepo.modelWrites)
 	require.Zero(t, secondRepo.modelWrites)
 }
+
+func TestCodelessRelayRecoveryOnWire(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		httpStatus      int
+		mediaType, body string
+		stream, partial bool
+	}{
+		{"relay 400", 400, "application/json", `{"error":{"type":"invalid_request_error","code":"invalid_request_unclassified","message":"模型服务调用失败 [trace_id=0123456789abcdef0123456789abcdef code=30000]"}}`, false, false},
+		{"initial SSE error", 200, "text/event-stream", "event: error\ndata: " + `{"type":"error","error":{"type":"server_error","message":"worker failed"}}` + "\n\n", true, false},
+		{"failed after output", 200, "text/event-stream", "data: " + `{"type":"response.output_text.delta","delta":"already-visible"}` + "\n\ndata: " + `{"type":"response.failed","response":{"id":"resp_a","status":"failed","error":{"message":"worker failed","code":null}}}` + "\n\n", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &poolCapacityRepo{openAIWSFailoverHandlerAccountRepoStub: openAIWSFailoverHandlerAccountRepoStub{
+				accounts: []service.Account{poolCapacityAccount(11, 1, false), poolCapacityAccount(12, 2, false)}}}
+			upstream := &poolCapacityTransport{reply: func(_ *http.Request, id int64) *http.Response {
+				if id == 11 {
+					return poolCapacityResponse(tc.httpStatus, tc.mediaType, tc.body, "")
+				}
+				if tc.stream {
+					return poolCapacityResponse(200, "text/event-stream", "data: "+`{"type":"response.completed","response":`+poolCapacityCompleted+"}\n\n", "")
+				}
+				return poolCapacityResponse(200, "application/json", poolCapacityCompleted, "")
+			}}
+			rec := servePoolCapacity(newPoolCapacityRouter(t, repo, upstream), tc.stream)
+			require.Equal(t, 200, rec.Code, rec.Body.String())
+			if tc.partial {
+				require.Equal(t, []int64{11}, upstream.hits)
+				require.Equal(t, 1, strings.Count(rec.Body.String(), "already-visible"))
+				require.Contains(t, rec.Body.String(), `"code":"server_error"`)
+				return
+			}
+			require.Equal(t, []int64{11, 12}, upstream.hits)
+			require.Contains(t, rec.Body.String(), "resp_mock")
+			require.NotContains(t, rec.Body.String(), "worker failed")
+			require.NotContains(t, rec.Body.String(), "模型服务调用失败")
+		})
+	}
+}

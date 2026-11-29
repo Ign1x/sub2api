@@ -253,6 +253,12 @@ func TestHandleErrorResponse_NonDeterministicStatusesKeepGeneric502(t *testing.T
 			require.Equal(t, tc.wantStatus, rec.Code)
 			require.Equal(t, tc.wantType, gjson.Get(rec.Body.String(), "error.type").String())
 			require.Equal(t, tc.wantMsg, gjson.Get(rec.Body.String(), "error.message").String())
+			code := gjson.Get(rec.Body.String(), "error.code").String()
+			if tc.wantStatus == http.StatusTooManyRequests {
+				require.Equal(t, "rate_limit_exceeded", code)
+			} else {
+				require.Equal(t, "upstream_error", code)
+			}
 		})
 	}
 }
@@ -355,5 +361,68 @@ func TestWriteOpenAIUpstreamClientError_PayloadShape(t *testing.T) {
 			}
 			require.NotContains(t, body, "secret123", "原始 body 里的敏感串不得泄漏")
 		})
+	}
+}
+
+func TestCodelessRelayFailureBeforeOutput(t *testing.T) {
+	svc := &OpenAIGatewayService{}
+	account := &Account{ID: 42, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	for _, tc := range []struct {
+		name, fields string
+		retry        bool
+	}{
+		{"missing", `"type":"server_error","message":"worker failed"`, true},
+		{"null", `"type":"api_error","code":null,"message":"worker failed"`, true},
+		{"empty", `"type":"service_unavailable_error","code":" ","message":"worker failed"`, true},
+		{"message only", `"message":"Internal Server Error"`, true},
+		{"relay message", `"message":"模型服务调用失败"`, true},
+		{"relay wrapper", `"type":"invalid_request_error","code":"invalid_request_unclassified","message":"模型服务调用失败 [trace_id=0123456789abcdef0123456789abcdef code=30000]"`, true},
+		{"invalid input", `"type":"invalid_request_error","message":"Invalid 'input': expected an array."`, false},
+		{"field error", `"type":"invalid_request_error","param":"input","message":"模型服务调用失败"`, false},
+		{"explicit code", `"type":"server_error","code":"provider_error","message":"worker failed"`, false},
+		{"echo", `"type":"invalid_request_error","message":"Invalid value: 模型服务调用失败"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"error":{` + tc.fields + `}}`)
+			msg := extractUpstreamErrorMessage(body)
+			require.Equal(t, tc.retry, svc.shouldFailoverOpenAIUpstreamResponse(account, 400, msg, body))
+			require.Equal(t, tc.retry, shouldFailoverOpenAIPassthroughResponse(account, 400, body))
+			frame := []byte(`{"type":"error","error":{` + tc.fields + `}}`)
+			require.Equal(t, tc.retry, openAIStreamErrorEventShouldFailover(frame, msg))
+		})
+	}
+}
+
+func TestCodelessResponsesTerminalOnWire(t *testing.T) {
+	for _, tc := range []struct{ payload, path, code string }{
+		{`{"type":"response.failed","response":{"error":{"message":"worker disconnected"}}}`, "response.error.code", "server_error"},
+		{`{"type":"response.failed","response":{"error":{"type":"rate_limit_error","code":null,"message":"too many requests"}}}`, "response.error.code", "rate_limit_exceeded"},
+		{`{"type":"error","error":{"type":"invalid_request_error","code":" ","message":"bad input"}}`, "error.code", "invalid_request"},
+		{`{"type":"error","message":"worker disconnected"}`, "code", "server_error"},
+		{`{"type":"error","code":"already_typed","message":"upstream failure"}`, "code", "already_typed"},
+		{`{"type":"response.completed","response":{"id":"resp_ok"}}`, "response.error.code", ""},
+	} {
+		raw := []byte(tc.payload)
+		got, _ := sanitizeOpenAIResponseFailedEventForClient(raw, gjson.GetBytes(raw, "type").String(), true)
+		require.Equal(t, tc.code, gjson.GetBytes(got, tc.path).String(), tc.payload)
+		require.Equal(t, tc.payload, string(raw), "preserve upstream frame for accounting")
+	}
+}
+
+func TestCodelessRelayDirectResponse(t *testing.T) {
+	const body = `{"error":{"type":"server_error","message":"worker failed"}}`
+	svc := &OpenAIGatewayService{cfg: &config.Config{}}
+	for _, passthrough := range []bool{false, true} {
+		c, rec := newOpenAIUpstreamErrorTestContext(t)
+		resp := newOpenAIUpstreamErrorResponse(http.StatusBadRequest, body)
+		if passthrough {
+			require.Error(t, svc.handleErrorResponsePassthrough(c.Request.Context(), resp, c, newOpenAIUpstreamErrorTestAccount(), nil, []byte(body)))
+		} else {
+			_, err := svc.handleErrorResponse(c.Request.Context(), resp, c, newOpenAIUpstreamErrorTestAccount(), nil)
+			require.Error(t, err)
+		}
+		require.Equal(t, http.StatusBadGateway, rec.Code)
+		require.Equal(t, "upstream_error", gjson.Get(rec.Body.String(), "error.code").String())
+		require.NotContains(t, rec.Body.String(), "worker failed")
 	}
 }

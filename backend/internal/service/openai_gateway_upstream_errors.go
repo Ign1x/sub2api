@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -118,6 +119,43 @@ func isOpenAIInstructionsRequiredError(upstreamStatusCode int, upstreamMsg strin
 	return false
 }
 
+// Some relays wrap a model service failure in HTTP 400. Match their complete
+// diagnostic so an echoed input value cannot turn validation into a retry.
+var openAIRelayModelFailure = regexp.MustCompile(`^模型服务调用失败(?: \[trace_id=[0-9a-fA-F]{32} code=30000\])?$`)
+
+func isOpenAIRelayServiceFailure(body []byte) bool {
+	fields := gjson.GetBytes(body, "response.error")
+	if !fields.IsObject() {
+		fields = gjson.GetBytes(body, "error")
+	}
+	if !fields.IsObject() || strings.TrimSpace(fields.Get("param").String()) != "" {
+		return false
+	}
+	code := strings.TrimSpace(fields.Get("code").String())
+	if code != "" && code != "invalid_request_unclassified" {
+		return false
+	}
+	if strings.TrimSpace(gjson.GetBytes(body, "code").String()) != "" {
+		return false
+	}
+	switch strings.TrimSpace(fields.Get("type").String()) {
+	case "server_error", "api_error", "service_unavailable_error":
+		return code == ""
+	case "":
+		if code == "" {
+			switch strings.ToLower(strings.TrimSpace(fields.Get("message").String())) {
+			case "internal server error", "bad gateway", "service unavailable", "upstream request failed":
+				return true
+			}
+		}
+		fallthrough
+	case "invalid_request_error":
+		return openAIRelayModelFailure.MatchString(strings.TrimSpace(fields.Get("message").String()))
+	default:
+		return false
+	}
+}
+
 func isOpenAITransientProcessingError(upstreamStatusCode int, upstreamMsg string, upstreamBody []byte) bool {
 	if upstreamStatusCode < http.StatusBadRequest {
 		return false
@@ -146,7 +184,7 @@ func isOpenAITransientProcessingError(upstreamStatusCode int, upstreamMsg string
 			strings.Contains(lower, "request id")
 	}
 
-	if match(upstreamMsg) {
+	if isOpenAIRelayServiceFailure(upstreamBody) || match(upstreamMsg) {
 		return true
 	}
 	if len(upstreamBody) == 0 {
@@ -916,7 +954,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	// 兄弟路径早已这么做：handleCompatErrorResponse（ChatCompletions / Anthropic）
 	// 回真实状态码 + invalid_request_error + 真实 message；/v1/images 还额外透传
 	// code/param。原生 Responses 是唯一漏掉的一条。
-	if isOpenAIDeterministicClientError(resp.StatusCode) {
+	if isOpenAIDeterministicClientError(resp.StatusCode) && !isOpenAIRelayServiceFailure(body) {
 		writeOpenAIUpstreamClientError(c, resp.StatusCode, body, upstreamMsg)
 		if upstreamMsg == "" {
 			return nil, fmt.Errorf("upstream error: %d", resp.StatusCode)
@@ -959,9 +997,14 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		errMsg = upstreamMsg
 	}
 
+	code := "upstream_error"
+	if statusCode == http.StatusTooManyRequests {
+		code = "rate_limit_exceeded"
+	}
 	c.JSON(statusCode, gin.H{
 		"error": gin.H{
 			"type":    errType,
+			"code":    code,
 			"message": errMsg,
 		},
 	})

@@ -2299,13 +2299,7 @@ func buildOpenAIResponseFailedSSE(responseID, model string, createdAt int64, sou
 	if errorType == "" {
 		errorType = strings.TrimSpace(gjson.GetBytes(source, "response.error.type").String())
 	}
-	code := strings.TrimSpace(gjson.GetBytes(source, "error.code").String())
-	if code == "" {
-		code = strings.TrimSpace(gjson.GetBytes(source, "response.error.code").String())
-	}
-	if code == "" {
-		code = "upstream_error"
-	}
+	code := openAIResponsesClientErrorCode(source)
 	message := extractOpenAISSEErrorMessage(source)
 	if message == "" {
 		message = strings.TrimSpace(fallbackMessage)
@@ -2349,6 +2343,65 @@ func buildOpenAIResponseFailedSSE(responseID, model string, createdAt int64, sou
 	return "event: response.failed\ndata: " + string(payload) + "\n\n"
 }
 
+// Preserve provider codes (including flat Responses error events). When the
+// provider only supplies a type, derive a wire code on the downstream copy.
+func openAIResponsesClientErrorCode(payload []byte) string {
+	for _, path := range []string{"response.error.code", "error.code", "code"} {
+		if code := strings.TrimSpace(gjson.GetBytes(payload, path).String()); code != "" {
+			return code
+		}
+	}
+	if isOpenAIInvalidEncryptedContentRejection(payload) {
+		return "invalid_encrypted_content"
+	}
+	msg := extractOpenAISSEErrorMessage(payload)
+	if isOpenAIContextWindowError(msg, payload) {
+		return "context_length_exceeded"
+	}
+	errType := firstNonEmpty(gjson.GetBytes(payload, "response.error.type").String(), gjson.GetBytes(payload, "error.type").String())
+	switch errType {
+	case "insufficient_quota", "quota_exceeded", "usage_limit_reached", "content_policy_violation", "content_filter":
+		return errType
+	}
+	switch openAIStreamFailedEventSemanticStatus(payload, msg) {
+	case http.StatusTooManyRequests:
+		return "rate_limit_exceeded"
+	case http.StatusUnauthorized:
+		return "authentication_failed"
+	case http.StatusForbidden:
+		return "permission_denied"
+	case http.StatusBadRequest:
+		return "invalid_request"
+	}
+	if errType != "" && errType != "server_error" && errType != "api_error" && errType != "service_unavailable_error" {
+		return errType
+	}
+	return "server_error"
+}
+
+func normalizeOpenAIStreamClientErrorCode(payload []byte, eventType string) ([]byte, bool) {
+	if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(payload); changed {
+		return rewritten, true
+	}
+	path := "code"
+	switch {
+	case gjson.GetBytes(payload, "response.error").IsObject():
+		path = "response.error.code"
+	case gjson.GetBytes(payload, "error").IsObject():
+		path = "error.code"
+	case eventType != "error":
+		return payload, false
+	}
+	if strings.TrimSpace(gjson.GetBytes(payload, path).String()) != "" {
+		return payload, false
+	}
+	updated, err := sjson.SetBytes(payload, path, openAIResponsesClientErrorCode(payload))
+	if err != nil {
+		return payload, false
+	}
+	return updated, true
+}
+
 func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string, clientOutputStarted bool) ([]byte, bool) {
 	eventType = strings.TrimSpace(eventType)
 	isFailedEvent := eventType == "response.failed"
@@ -2359,7 +2412,7 @@ func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string
 	// 容量降载码对 Codex CLI 是致命错误；事件既然要写给客户端（failover 已不可用），
 	// 就改写为客户端可重试的错误码。error 帧与 response.failed 都要改：上游降载
 	// 总是先推 error 帧再收 failed，两帧携带同一个错误。
-	if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(updated); changed {
+	if rewritten, changed := normalizeOpenAIStreamClientErrorCode(updated, eventType); changed {
 		updated = rewritten
 	}
 	if !isFailedEvent {

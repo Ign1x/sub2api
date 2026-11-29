@@ -43,6 +43,9 @@ func writeOpenAIUpstreamClientError(c *gin.Context, statusCode int, body []byte,
 	}
 	if code := strings.TrimSpace(extractUpstreamErrorCode(body)); code != "" {
 		errorPayload["code"] = code
+	} else if isOpenAIInvalidEncryptedContentRejection(body) {
+		errorPayload["code"] = "invalid_encrypted_content"
+		upstreamMsg = openAIEncryptedErrorRedacted
 	}
 	if param := strings.TrimSpace(gjson.GetBytes(body, "error.param").String()); param != "" {
 		errorPayload["param"] = param

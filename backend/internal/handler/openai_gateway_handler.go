@@ -4947,6 +4947,9 @@ func (h *OpenAIGatewayHandler) handleStreamingAwareErrorWithCode(
 ) {
 	// body-signal compact 心跳可能已把响应头提交为 200：先停心跳（建立
 	// happens-before，接管 ResponseWriter），并升级为流内错误处理。
+	if code == "" && inboundIsResponses(c) && (status == http.StatusTooManyRequests || status >= http.StatusInternalServerError) {
+		code = mapResponsesErrorCode(errType, "")
+	}
 	if service.StopOpenAICompactSSEKeepaliveCommitted(c) {
 		streamStarted = true
 	}

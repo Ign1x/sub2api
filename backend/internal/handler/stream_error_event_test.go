@@ -383,3 +383,20 @@ func TestMapResponsesErrorCode(t *testing.T) {
 	}
 	assert.Equal(t, gatewayQueueFullCode, mapResponsesErrorCode("rate_limit_error", gatewayQueueFullCode))
 }
+
+func TestResponsesRetryableJSONErrorsIncludeCode(t *testing.T) {
+	for _, tc := range []struct {
+		status        int
+		errType, code string
+	}{
+		{429, "rate_limit_error", "rate_limit_exceeded"},
+		{502, "upstream_error", "upstream_error"},
+		{503, "api_error", "server_error"},
+	} {
+		c, w := newGinContextForEndpoint(t, EndpointResponses)
+		h := &OpenAIGatewayHandler{}
+		h.handleStreamingAwareError(c, tc.status, tc.errType, "unavailable", false)
+		require.Equal(t, tc.status, w.Code)
+		require.Equal(t, tc.code, gjson.GetBytes(w.Body.Bytes(), "error.code").String())
+	}
+}
