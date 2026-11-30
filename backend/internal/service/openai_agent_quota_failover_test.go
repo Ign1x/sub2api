@@ -114,12 +114,12 @@ func TestAgentQuotaRejectionReleasesOnlyItsDiscoveryReceipt(t *testing.T) {
 			require.NoError(t, delivery.bindDiscoveryResults())
 			if changed {
 				svc.agentMessageRecovery.toolProofs["discovery"] = openAIToolLocalRecord{raw: "concurrent-record", until: time.Now().Add(time.Hour)}
-				require.Error(t, delivery.rejectBeforeExecution())
+				require.Error(t, delivery.releaseForAccountRetry())
 				delivery.finish(false)
 				require.Equal(t, "concurrent-record", svc.agentMessageRecovery.toolProofs["discovery"].raw)
 				return
 			}
-			require.NoError(t, delivery.rejectBeforeExecution())
+			require.NoError(t, delivery.releaseForAccountRetry())
 			delivery.finish(false)
 			require.Equal(t, string(raw), svc.agentMessageRecovery.toolProofs["discovery"].raw)
 			next := newOpenAIAgentRecoveryDelivery(svc, context.Background(), request, openAIAgentRecoveryBinding{})

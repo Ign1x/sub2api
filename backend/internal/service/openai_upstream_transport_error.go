@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -13,6 +14,10 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )
+
+// A rebuilt HTTP continuation has a portable readable input. A pre-header
+// EOF permits a bounded switch even though the first POST may have arrived.
+const OpenAIRebuiltContinuationEOF GatewayFailureReason = "rebuilt_continuation_eof"
 
 const (
 	openAITransportReachabilityCooldown = 30 * time.Second
@@ -158,6 +163,15 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 	failoverErr := &UpstreamFailoverError{
 		StatusCode:   http.StatusBadGateway,
 		ResponseBody: openAITransportFailoverBody,
+	}
+	if !passthrough && ctx.Err() == nil && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+		if r := openAIAgentRecoveryFromContext(ctx); r != nil && r.omittedHistory && r.delivery != nil {
+			if err := r.delivery.releaseForAccountRetry(); err != nil {
+				return err
+			}
+			failoverErr.Reason = OpenAIRebuiltContinuationEOF
+			return failoverErr
+		}
 	}
 	switch classifyUpstreamTransportError(err) {
 	case upstreamTransportReachability:

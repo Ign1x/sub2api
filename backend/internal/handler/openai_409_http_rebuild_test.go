@@ -520,6 +520,26 @@ type httpRebuildFixtureOptions struct {
 	apiKey         func(*service.APIKey)
 }
 
+// The first account owns the prior turn. A third account receives the
+// reconstructed continuation, then closes the connection before headers.
+func TestRebuiltHTTPContinuationSwitchesAccountOnEOF(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			firstTry := issue715AccountsOfType(service.AccountTypeAPIKey)[1]
+			firstTry.ID = 3
+			firstTry.Priority = 0
+			firstTry.Schedulable = false
+			runHTTPRebuildFixture(t, service.AccountTypeAPIKey, stream, "previous", "header_eof", "", "", httpRebuildFixtureOptions{
+				extraAccounts: []service.Account{firstTry},
+				afterFirst: func(accounts []service.Account) {
+					accounts[2].Credentials = map[string]any{"base_url": accounts[1].Credentials["base_url"], "api_key": "fixture-disconnect"}
+					accounts[2].Schedulable = true
+				},
+			})
+		})
+	}
+}
+
 func runHTTPRebuildFixture(t *testing.T, accountType string, stream bool, pointer, outcome, boundary, mutation string, options ...httpRebuildFixtureOptions) {
 	t.Helper()
 	var option httpRebuildFixtureOptions
@@ -539,6 +559,7 @@ func runHTTPRebuildFixture(t *testing.T, accountType string, stream bool, pointe
 	patchCall := httpRebuildCall("apply_patch", "call_patch_once", map[string]any{"path": "sum.go", "source": httpRebuildSource})
 	checkCall := httpRebuildCall("run_tests", "call_verify_once", map[string]any{"path": "sum.go"})
 	var mu sync.Mutex
+	var disconnectedBody []byte
 	var providerBodies [][]byte
 	var providerHeaders []http.Header
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -546,6 +567,18 @@ func runHTTPRebuildFixture(t *testing.T, accountType string, stream bool, pointe
 		if err != nil {
 			t.Error(err)
 			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if outcome == "header_eof" && r.Header.Get("Authorization") == "Bearer fixture-disconnect" {
+			mu.Lock()
+			disconnectedBody = body
+			mu.Unlock()
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = conn.Close()
 			return
 		}
 		mu.Lock()
@@ -876,6 +909,21 @@ func runHTTPRebuildFixture(t *testing.T, accountType string, stream bool, pointe
 		return
 	}
 	wires := transport.snapshot()
+	if outcome == "header_eof" {
+		require.Equal(t, http.StatusOK, status, answer)
+		require.Len(t, wires, 3)
+		require.Equal(t, int64(3), wires[1].account)
+		require.Equal(t, int64(2), wires[2].account)
+		mu.Lock()
+		received := disconnectedBody
+		mu.Unlock()
+		require.JSONEq(t, gjson.GetBytes(received, "input").Raw, gjson.GetBytes(wires[2].body, "input").Raw)
+		require.Contains(t, answer, "resp_rebuild_B")
+		require.NotContains(t, answer, "upstream_error")
+		require.Equal(t, 1, tools.patches)
+		require.Len(t, usage.snapshot(), 2)
+		return
+	}
 	require.Len(t, wires, 2, "HTTP_REBUILD_B_DISPATCH_MISSING: automatic continuation with readable intent must reach B exactly once; response=%s", answer)
 	require.Equal(t, int64(1), wires[0].account)
 	require.Equal(t, int64(2), wires[1].account)

@@ -688,9 +688,9 @@ func (s *OpenAIGatewayService) compareAndSwapToolProof(ctx context.Context, key,
 	return true, nil
 }
 
-// A rejected HTTP request has produced no output. Restore only the discovery
-// receipts reserved by this attempt, so the next account can consume them.
-func (d *openAIAgentRecoveryDelivery) rejectBeforeExecution() error {
+// Release provisional discovery receipts before switching accounts. Output
+// reservations or a changed receipt prevent replay under a different account.
+func (d *openAIAgentRecoveryDelivery) releaseForAccountRetry() error {
 	if len(d.keys) != 0 || len(d.epochs) != 0 || len(d.tools) != 0 {
 		return openAIAgentRecoveryError("owner_conflict")
 	}

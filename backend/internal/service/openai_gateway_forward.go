@@ -1653,7 +1653,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 
 				if quotaRejected {
 					if recovery := openAIAgentRecoveryFromContext(ctx); recovery.delivery != nil {
-						if err := recovery.delivery.rejectBeforeExecution(); err != nil {
+						if err := recovery.delivery.releaseForAccountRetry(); err != nil {
 							return nil, err
 						}
 					}
