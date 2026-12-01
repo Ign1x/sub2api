@@ -1387,7 +1387,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, nil), false, nil, err)
 					}
-					if service.OpenAIAgentRecoveryNoReplay(c.Request.Context()) && !failoverErr.HTTP429RejectedBeforeExecution && failoverErr.Reason != service.OpenAIRebuiltContinuationEOF {
+					if service.OpenAIAgentRecoveryNoReplay(c.Request.Context()) && !failoverErr.HTTP429RejectedBeforeExecution && failoverErr.Reason != service.OpenAIRebuiltContinuationEOF && failoverErr.Reason != service.OpenAIStreamAdmissionRejectedReason {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}

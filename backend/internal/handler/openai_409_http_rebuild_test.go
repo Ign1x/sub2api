@@ -573,6 +573,27 @@ func TestRebuiltHTTPContinuationSwitchesAccountOn429(t *testing.T) {
 	}
 }
 
+func TestRebuiltContinuationRetriesStreamAdmissionRejection(t *testing.T) {
+	for _, kind := range []string{service.AccountTypeAPIKey, service.AccountTypeOAuth} {
+		for _, stream := range []bool{false, true} {
+			for _, code := range []string{"gateway_concurrency_limit", "gateway_queue_full", "api_key_queue_full", "api_key_queue_timeout"} {
+				t.Run(fmt.Sprintf("%s/stream=%t/%s", kind, stream, code), func(t *testing.T) {
+					firstTry := issue715AccountsOfType(kind)[1]
+					firstTry.ID, firstTry.Priority, firstTry.Schedulable = 3, 0, false
+					runHTTPRebuildFixture(t, kind, stream, "previous", "sse_admission", "", "", httpRebuildFixtureOptions{
+						rateLimitBody: fmt.Sprintf(`{"type":"response.failed","sequence_number":0,"response":{"id":"resp_rejected","created_at":1796122198,"status":"failed","output":[],"error":{"code":%q,"message":"Concurrency limit exceeded for user, please retry later"}}}`, code),
+						extraAccounts: []service.Account{firstTry},
+						afterFirst: func(accounts []service.Account) {
+							accounts[2].Credentials = map[string]any{"base_url": accounts[1].Credentials["base_url"], "api_key": "fixture-disconnect", "access_token": "fixture-disconnect"}
+							accounts[2].Schedulable = true
+						},
+					})
+				})
+			}
+		}
+	}
+}
+
 func TestRebuiltHTTP429RespectsSwitchBudget(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
@@ -622,10 +643,17 @@ func runHTTPRebuildFixture(t *testing.T, accountType string, stream bool, pointe
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if (outcome == "header_eof" || strings.HasPrefix(outcome, "http429")) && r.Header.Get("Authorization") == "Bearer fixture-disconnect" {
+		if (outcome == "header_eof" || outcome == "sse_admission" || strings.HasPrefix(outcome, "http429")) && r.Header.Get("Authorization") == "Bearer fixture-disconnect" {
 			mu.Lock()
 			disconnectedBody = body
 			mu.Unlock()
+			if outcome == "sse_admission" {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, ": upstream heartbeat\n\n")
+				w.(http.Flusher).Flush()
+				_, _ = fmt.Fprintf(w, "event: response.failed\ndata: %s\n\n", option.rateLimitBody)
+				return
+			}
 			if strings.HasPrefix(outcome, "http429") {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusTooManyRequests)
@@ -977,7 +1005,7 @@ func runHTTPRebuildFixture(t *testing.T, accountType string, stream bool, pointe
 		require.Len(t, usage.snapshot(), 1)
 		return
 	}
-	if outcome == "header_eof" || outcome == "http429" {
+	if outcome == "header_eof" || outcome == "http429" || outcome == "sse_admission" {
 		require.Equal(t, http.StatusOK, status, answer)
 		require.Len(t, wires, 3)
 		require.Equal(t, int64(3), wires[1].account)
@@ -1113,7 +1141,7 @@ func runHTTPRebuildFixture(t *testing.T, accountType string, stream bool, pointe
 		require.Equal(t, cooldownUntil, *accounts[0].OverloadUntil)
 	}
 	wires = transport.snapshot()
-	if outcome == "header_eof" || outcome == "http429" {
+	if outcome == "header_eof" || outcome == "http429" || outcome == "sse_admission" {
 		require.Len(t, wires, 4, "the rejected account is attempted once")
 		wires = []httpRebuildWire{wires[0], wires[2], wires[3]}
 	}

@@ -1756,7 +1756,7 @@ func openAIStreamFailedEventSemanticStatus(payload []byte, message string) int {
 	switch {
 	// Bare errors can precede a successful terminal. Only a terminal refusal
 	// with unambiguous quota evidence grants the quota failover behavior.
-	case isOpenAITerminalQuotaExhaustedResponse(payload):
+	case isOpenAITerminalQuotaExhaustedResponse(payload) || isOpenAIStreamAdmissionRejection(payload):
 		// Explicit codes retain their historical lowercase/trim normalization.
 		// An unrelated explicit code retains its existing semantic status and
 		// configured cooldown policy, even under a broad quota error type.
@@ -2216,6 +2216,14 @@ func (s *OpenAIGatewayService) newOpenAIStreamFailoverErrorWithModel(
 			message == "OpenAI stream ended before a terminal event")) ||
 			(statusCode == http.StatusServiceUnavailable && failoverErr.RequestScopedTransient)) {
 		failoverErr.preserveOpenAIOAuthBinding()
+	}
+	if statusCode == http.StatusTooManyRequests && c != nil && c.Request != nil && account != nil && account.Platform == PlatformOpenAI &&
+		isOpenAIStreamAdmissionRejection(payload) && openAIAgentHTTP429FailoverAllowed(c.Request.Context(), http.StatusTooManyRequests) {
+		recovery := openAIAgentRecoveryFromContext(c.Request.Context())
+		if recovery.delivery != nil && recovery.delivery.releaseForAccountRetry() == nil {
+			failoverErr.Reason = OpenAIStreamAdmissionRejectedReason
+			failoverErr.RetryableOnSameAccount = false
+		}
 	}
 	failoverErr = failoverErr.WithGrokForbiddenPolicy(account)
 	if len(payload) > 0 && account != nil {
