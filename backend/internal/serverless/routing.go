@@ -24,7 +24,7 @@ import (
 const forwardHeader = "X-Sub2api-Route"
 const forwardClientCanceledKey = "serverless.forward_client_canceled"
 
-// ForwardClientCanceled is set only by the forwarding boundary after the
+// ForwardClientCanceled is set only by the routing/forwarding boundary after the
 // incoming request was canceled. Upstream error bodies cannot set this marker.
 func ForwardClientCanceled(c *gin.Context) bool {
 	return c != nil && c.GetBool(forwardClientCanceledKey)
@@ -40,6 +40,11 @@ type ticket struct {
 }
 
 func failure(c *gin.Context, message string) {
+	if c.Request.Context().Err() != nil {
+		c.Set(forwardClientCanceledKey, true)
+		c.AbortWithStatus(499)
+		return
+	}
 	c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "serverless_unavailable", "message": message}})
 }
 func (m *Manager) proof(t ticket, r *http.Request) string {

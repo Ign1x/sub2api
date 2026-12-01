@@ -15,9 +15,11 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/sync/singleflight"
 )
 
 const prefix = "serverless:v1:"
@@ -43,24 +45,27 @@ type Binding struct {
 	Boot     string `json:"boot"`
 	Endpoint string `json:"endpoint"`
 }
+type routingConfigCache struct {
+	config  Config
+	expires time.Time
+}
+
 type Manager struct {
-	geo       CountryResolver
-	runtime   Runtime
-	redis     *redis.Client
-	store     Store
-	boot      string
-	http      *http.Client
-	transport *http.Transport
-	logger    *slog.Logger
-	mu        sync.Mutex
-	config    Config
-	expires   time.Time
-	loadErr   error
-	stop      context.CancelFunc
-	done      chan struct{}
-	ready     func(context.Context) error
-	healthMu  sync.Mutex
-	health    map[string]healthResult
+	geo          CountryResolver
+	runtime      Runtime
+	redis        *redis.Client
+	store        Store
+	boot         string
+	http         *http.Client
+	transport    *http.Transport
+	logger       *slog.Logger
+	config       atomic.Pointer[routingConfigCache]
+	configFlight singleflight.Group
+	stop         context.CancelFunc
+	done         chan struct{}
+	ready        func(context.Context) error
+	healthMu     sync.Mutex
+	health       map[string]healthResult
 }
 type healthResult struct {
 	Until   time.Time
@@ -89,21 +94,52 @@ func New(r Runtime, cache *redis.Client, store Store) (*Manager, error) {
 	return m, nil
 }
 func (m *Manager) Config(ctx context.Context) (Config, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if time.Now().Before(m.expires) {
-		return m.config, m.loadErr
+	if err := ctx.Err(); err != nil {
+		return Config{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	c, err := m.store.Load(ctx)
-	if err == nil {
-		err = Validate(c)
+	if cached := m.config.Load(); cached != nil && time.Now().Before(cached.expires) {
+		return cached.config, nil
 	}
-	m.config = c
-	m.loadErr = err
-	m.expires = time.Now().Add(5 * time.Second)
-	return c, err
+	result := m.configFlight.DoChan(SettingKey, func() (any, error) {
+		snapshot := m.config.Load()
+		if snapshot != nil && time.Now().Before(snapshot.expires) {
+			return snapshot.config, nil
+		}
+		// One bounded read serves concurrent requests. Its lifetime belongs to
+		// the cache refresh, so a disconnected caller cannot cancel it.
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		c, err := m.store.Load(loadCtx)
+		if err != nil {
+			// Log fixed metadata only: storage errors may contain connection details.
+			m.logger.WarnContext(loadCtx, "serverless.config_load_failed",
+				slog.String("component", "serverless"), slog.String("error_type", fmt.Sprintf("%T", err)),
+				slog.Bool("deadline_exceeded", errors.Is(err, context.DeadlineExceeded)),
+				slog.Bool("canceled", errors.Is(err, context.Canceled)))
+			return nil, err
+		}
+		if err := Validate(c); err != nil {
+			m.logger.WarnContext(loadCtx, "serverless.config_invalid",
+				slog.String("component", "serverless"), slog.String("error", err.Error()))
+			return nil, err
+		}
+		// Save invalidates the snapshot. A read begun before that write must
+		// not refill the cache with the old configuration.
+		m.config.CompareAndSwap(snapshot, &routingConfigCache{config: c, expires: time.Now().Add(5 * time.Second)})
+		return c, nil
+	})
+	select {
+	case <-ctx.Done():
+		return Config{}, ctx.Err()
+	case result := <-result:
+		if err := ctx.Err(); err != nil {
+			return Config{}, err
+		}
+		if result.Err != nil {
+			return Config{}, result.Err
+		}
+		return result.Val.(Config), nil
+	}
 }
 func (m *Manager) Save(ctx context.Context, c Config) error {
 	if err := Validate(c); err != nil {
@@ -120,9 +156,8 @@ func (m *Manager) Save(ctx context.Context, c Config) error {
 	if err := m.store.Save(ctx, c); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	m.expires = time.Time{}
-	m.mu.Unlock()
+	m.config.Store(&routingConfigCache{})
+	m.configFlight.Forget(SettingKey)
 	return nil
 }
 func (m *Manager) mac(parts ...string) string {
