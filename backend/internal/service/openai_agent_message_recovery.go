@@ -51,7 +51,7 @@ type openAIAgentRecoveryRequest struct {
 	codexHTTPHistory
 	omitted400History    bool // one authorized, same-route HTTP 400 history replacement
 	retry400Route        *openAIAgentRecoveryBinding
-	omittedHistory       bool // explicit Beta sanitization; preserve the resulting input and prohibit replay
+	omittedHistory       bool // explicit Beta sanitization; preserve the portable readable input
 	disableOwnerBinding  bool
 	previousResponseID   string
 	inputDigest          [32]byte
@@ -733,17 +733,15 @@ func OpenAIAgentToolResultContinuation(ctx context.Context) bool {
 	return r != nil && (r.owner != nil || r.preservesHistory()) && r.toolResult
 }
 
-// A quota rejection precedes execution. An opted-in full-history request can
-// retain its input and use the ordinary account failover budget in that case.
-// Account-owned response pointers and ambiguous failures retain their guards.
-func openAIAgentQuotaFailoverAllowed(ctx context.Context, status int, body []byte) bool {
+// A complete HTTP 429 rejects this attempt before generation. Portable
+// full-history and rebuilt requests may use another account even when the
+// provider supplies only a rate-limit message. The caller checks body integrity.
+func openAIAgentHTTP429FailoverAllowed(ctx context.Context, status int) bool {
 	request := openAIAgentRecoveryFromContext(ctx)
-	if request == nil || !request.disableOwnerBinding || request.previousResponseID != "" ||
-		openAI409HasProviderState(request.replaySource) || request.nativeCompaction ||
-		request.omittedHistory || request.omitted400History || status != http.StatusTooManyRequests {
-		return false
-	}
-	return isOpenAIQuotaExhaustedResponse(body)
+	return ctx.Err() == nil && status == http.StatusTooManyRequests && request != nil &&
+		(request.disableOwnerBinding || request.omittedHistory) &&
+		request.previousResponseID == "" && !openAI409HasProviderState(request.replaySource) &&
+		!request.nativeCompaction && !request.omitted400History
 }
 
 func OpenAIAgentRecoveryNoReplay(ctx context.Context) bool {

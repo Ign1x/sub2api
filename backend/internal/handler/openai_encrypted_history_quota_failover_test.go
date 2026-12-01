@@ -28,6 +28,12 @@ func TestEncryptedHistoryQuotaFailoverPreservesContinuation(t *testing.T) {
 		{service.AccountTypeAPIKey, "usage_limit_reached"},
 		{service.AccountTypeAPIKey, "insufficient_quota"},
 		{service.AccountTypeAPIKey, "quota_exceeded"},
+		{service.AccountTypeOAuth, "rate_limit_exceeded"},
+		{service.AccountTypeAPIKey, "rate_limit_exceeded"},
+		{service.AccountTypeOAuth, "gateway_queue_full"},
+		{service.AccountTypeAPIKey, "gateway_queue_full"},
+		{service.AccountTypeOAuth, ""},
+		{service.AccountTypeAPIKey, ""},
 	} {
 		kind := tc.kind
 		for _, stream := range []bool{false, true} {

@@ -1597,8 +1597,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				// text. Do not borrow field/compact/failover retry budgets here.
 				return s.handleErrorResponse(ctx, resp, c, account, body, resolveOpenAIErrorSchedulingModel(billingModel, upstreamModel))
 			}
-			quotaRejected := errorBodyComplete && openAIAgentQuotaFailoverAllowed(ctx, resp.StatusCode, respBody)
-			if openAIAgentRecoveryPreservesHistory(ctx) && !quotaRejected {
+			rateLimitRejected := errorBodyComplete && openAIAgentHTTP429FailoverAllowed(ctx, resp.StatusCode)
+			if openAIAgentRecoveryPreservesHistory(ctx) && !rateLimitRejected {
 				return s.handleErrorResponse(ctx, resp, c, account, body, resolveOpenAIErrorSchedulingModel(billingModel, upstreamModel))
 			}
 			if retryBody, reason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, respBody); retryErr != nil {
@@ -1651,7 +1651,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					Detail:             upstreamDetail,
 				})
 
-				if quotaRejected {
+				if rateLimitRejected {
 					if recovery := openAIAgentRecoveryFromContext(ctx); recovery.delivery != nil {
 						if err := recovery.delivery.releaseForAccountRetry(); err != nil {
 							return nil, err
@@ -1668,7 +1668,13 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					shouldDisable,
 					!shouldDisable && account.IsPoolMode() && (account.IsPoolModeRetryableStatus(resp.StatusCode) || isOpenAITransientProcessingError(resp.StatusCode, upstreamMsg, respBody)),
 				)
-				failover.QuotaRejectedBeforeExecution = quotaRejected
+				failover.HTTP429RejectedBeforeExecution = rateLimitRejected
+				if rateLimitRejected {
+					// The complete portable input can move to a different account.
+					// Apply the existing switch budget instead of holding this
+					// continuation in an OAuth/pool same-account retry window.
+					failover.RetryableOnSameAccount = false
+				}
 				return nil, failover
 			}
 			return s.handleErrorResponse(ctx, resp, c, account, body, resolveOpenAIErrorSchedulingModel(billingModel, upstreamModel))

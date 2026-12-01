@@ -41,7 +41,7 @@ const (
 )
 
 // isOpenAIQuotaExhaustedResponse recognizes explicit quota codes even when the
-// provider omits a reset time. Use the same evidence for retry and replay proof.
+// provider omits a reset time, so exhausted quota skips same-account retries.
 func isOpenAIQuotaExhaustedResponse(body []byte) bool {
 	if !openAIEncryptedJSONUnambiguous(body) {
 		return false

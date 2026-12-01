@@ -34,7 +34,7 @@ func TestOAuthNormalEOFBeforeOutputPreservesAccount(t *testing.T) {
 					require.ErrorAs(t, err, &failure)
 					require.True(t, failure.SameAccountRetryOnly())
 					require.True(t, failure.RetryableOnSameAccount)
-					require.False(t, failure.QuotaRejectedBeforeExecution)
+					require.False(t, failure.HTTP429RejectedBeforeExecution)
 					require.Empty(t, rec.Body.String(), "pre-output EOF cannot publish buffered metadata")
 				})
 			}
@@ -69,6 +69,6 @@ func TestSSEQuotaTerminalDoesNotGrantHTTPRejectionProof(t *testing.T) {
 	account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"pool_mode": true}}
 	payload := []byte(`{"type":"response.failed","response":{"status":"failed","error":{"code":"insufficient_quota","message":"Quota exhausted"}}}`)
 	failure := svc.newOpenAIStreamFailoverError(c, account, true, "fixture-sse-quota", payload, "Quota exhausted")
-	require.False(t, failure.QuotaRejectedBeforeExecution, "HTTP200 terminal events do not grant the HTTP429 history-replay exception")
+	require.False(t, failure.HTTP429RejectedBeforeExecution, "HTTP200 terminal events do not grant the HTTP429 history-replay exception")
 	require.False(t, failure.RetryableOnSameAccount, "explicit quota must not enter a transient retry window through SSE")
 }

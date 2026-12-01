@@ -500,6 +500,7 @@ func setHTTPRebuildLossyPolicy(t *testing.T, cfg *config.Config, enabled bool) {
 }
 
 type httpRebuildFixtureOptions struct {
+	rateLimitBody  string
 	wsRefuseTurn   int
 	wsDelta        bool
 	lossy          bool
@@ -540,6 +541,58 @@ func TestRebuiltHTTPContinuationSwitchesAccountOnEOF(t *testing.T) {
 	}
 }
 
+func TestRebuiltHTTPContinuationSwitchesAccountOn429(t *testing.T) {
+	cases := []struct{ name, body string }{
+		{"queue_full", `{"error":{"code":"gateway_queue_full","message":"Too many pending requests, please retry later","type":"rate_limit_error"}}`},
+		{"usage_limit", `{"error":{"message":"The usage limit has been reached","type":"usage_limit_reached"}}`},
+		{"rate_limit", `{"error":{"code":"rate_limit_exceeded","message":"Token rate limit exceeded"}}`},
+		{"no_code", `{"error":{"message":"Too many requests"}}`},
+		{"plain_text", "Too many requests"},
+	}
+	for _, kind := range []string{service.AccountTypeAPIKey, service.AccountTypeOAuth} {
+		for _, tc := range cases {
+			for _, stream := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/stream=%t", kind, tc.name, stream), func(t *testing.T) {
+					firstTry := issue715AccountsOfType(kind)[1]
+					firstTry.ID, firstTry.Priority, firstTry.Schedulable = 3, 0, false
+					runHTTPRebuildFixture(t, kind, stream, "previous", "http429", "", "", httpRebuildFixtureOptions{
+						rateLimitBody: tc.body,
+						extraAccounts: []service.Account{firstTry},
+						afterFirst: func(accounts []service.Account) {
+							accounts[2].Credentials = map[string]any{
+								"base_url": accounts[1].Credentials["base_url"],
+								"api_key":  "fixture-disconnect", "access_token": "fixture-disconnect",
+								"chatgpt_account_id": "fixture-chatgpt-rejected",
+							}
+							accounts[2].Schedulable = true
+						},
+					})
+				})
+			}
+		}
+	}
+}
+
+func TestRebuiltHTTP429RespectsSwitchBudget(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			firstTry := issue715AccountsOfType(service.AccountTypeAPIKey)[1]
+			firstTry.ID, firstTry.Priority, firstTry.Schedulable = 3, 0, false
+			runHTTPRebuildFixture(t, service.AccountTypeAPIKey, stream, "previous", "http429_exhausted", "", "", httpRebuildFixtureOptions{
+				rateLimitBody: `{"error":{"code":"gateway_queue_full","message":"Too many pending requests"}}`,
+				extraAccounts: []service.Account{firstTry},
+				afterFirst: func(accounts []service.Account) {
+					accounts[2].Credentials = map[string]any{"base_url": accounts[1].Credentials["base_url"], "api_key": "fixture-disconnect"}
+					accounts[2].Schedulable = true
+				},
+				gateway: func(h *OpenAIGatewayHandler, _ []service.Account, _ service.HTTPUpstream, _ service.GatewayCache, _ *service.SettingService, _ service.UsageLogRepository) {
+					h.maxAccountSwitches = 0
+				},
+			})
+		})
+	}
+}
+
 func runHTTPRebuildFixture(t *testing.T, accountType string, stream bool, pointer, outcome, boundary, mutation string, options ...httpRebuildFixtureOptions) {
 	t.Helper()
 	var option httpRebuildFixtureOptions
@@ -569,10 +622,16 @@ func runHTTPRebuildFixture(t *testing.T, accountType string, stream bool, pointe
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if outcome == "header_eof" && r.Header.Get("Authorization") == "Bearer fixture-disconnect" {
+		if (outcome == "header_eof" || strings.HasPrefix(outcome, "http429")) && r.Header.Get("Authorization") == "Bearer fixture-disconnect" {
 			mu.Lock()
 			disconnectedBody = body
 			mu.Unlock()
+			if strings.HasPrefix(outcome, "http429") {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, option.rateLimitBody)
+				return
+			}
 			conn, _, err := w.(http.Hijacker).Hijack()
 			if err != nil {
 				t.Error(err)
@@ -909,7 +968,16 @@ func runHTTPRebuildFixture(t *testing.T, accountType string, stream bool, pointe
 		return
 	}
 	wires := transport.snapshot()
-	if outcome == "header_eof" {
+	if outcome == "http429_exhausted" {
+		require.Equal(t, http.StatusTooManyRequests, status, answer)
+		require.Len(t, wires, 2)
+		require.Equal(t, int64(3), wires[1].account)
+		require.NotContains(t, answer, "response.completed")
+		require.Equal(t, ownersA, issue805Owners(t, observer))
+		require.Len(t, usage.snapshot(), 1)
+		return
+	}
+	if outcome == "header_eof" || outcome == "http429" {
 		require.Equal(t, http.StatusOK, status, answer)
 		require.Len(t, wires, 3)
 		require.Equal(t, int64(3), wires[1].account)
@@ -922,7 +990,7 @@ func runHTTPRebuildFixture(t *testing.T, accountType string, stream bool, pointe
 		require.NotContains(t, answer, "upstream_error")
 		require.Equal(t, 1, tools.patches)
 		require.Len(t, usage.snapshot(), 2)
-		return
+		wires = []httpRebuildWire{wires[0], wires[2]}
 	}
 	require.Len(t, wires, 2, "HTTP_REBUILD_B_DISPATCH_MISSING: automatic continuation with readable intent must reach B exactly once; response=%s", answer)
 	require.Equal(t, int64(1), wires[0].account)
@@ -1045,6 +1113,10 @@ func runHTTPRebuildFixture(t *testing.T, accountType string, stream bool, pointe
 		require.Equal(t, cooldownUntil, *accounts[0].OverloadUntil)
 	}
 	wires = transport.snapshot()
+	if outcome == "header_eof" || outcome == "http429" {
+		require.Len(t, wires, 4, "the rejected account is attempted once")
+		wires = []httpRebuildWire{wires[0], wires[2], wires[3]}
+	}
 	require.Len(t, wires, 3, "one A generation and exactly two B generations")
 	require.Equal(t, int64(2), wires[2].account)
 	require.True(t, httpRebuildToolPair(wires[2].body, "run_tests", httpRebuildCheck))

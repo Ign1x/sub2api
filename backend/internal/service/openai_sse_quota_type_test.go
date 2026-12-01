@@ -44,7 +44,7 @@ func TestSSETypeOnlyQuotaReaders(t *testing.T) {
 						require.Equal(t, http.StatusTooManyRequests, failure.StatusCode, "terminal type-only quota must preserve semantic 429")
 						require.False(t, failure.RetryableOnSameAccount, "explicit pool502 retry must not resend the exhausted owner")
 						require.True(t, failure.SameAccountRetryDeadline.IsZero())
-						require.False(t, failure.QuotaRejectedBeforeExecution, "HTTP200 SSE is not HTTP429 pre-execution rejection proof")
+						require.False(t, failure.HTTP429RejectedBeforeExecution, "HTTP200 SSE is not HTTP429 pre-execution rejection proof")
 						require.Empty(t, rec.Body.String(), "the pre-output terminal is still eligible for bounded account failover")
 						_, retryStarted := svc.openaiOAuth429RetryStartedAt.Load(account.ID)
 						require.False(t, retryStarted)
@@ -109,14 +109,14 @@ func runSSEQuotaNormalizedExplicitCodeReaders(t *testing.T, policies []string) {
 							t.Logf("SSE normalized quota observation: code=%q semantic_status=%d", code, failure.StatusCode)
 							require.Equal(t, http.StatusTooManyRequests, failure.StatusCode, "terminal normalized explicit quota must preserve semantic 429")
 							require.True(t, failure.SameAccountRetryDeadline.IsZero())
-							require.False(t, failure.QuotaRejectedBeforeExecution, "HTTP200 SSE is not HTTP429 pre-execution rejection proof")
+							require.False(t, failure.HTTP429RejectedBeforeExecution, "HTTP200 SSE is not HTTP429 pre-execution rejection proof")
 							require.Empty(t, rec.Body.String(), "the pre-output terminal is still eligible for bounded account failover")
 							_, retryStarted := svc.openaiOAuth429RetryStartedAt.Load(account.ID)
 							require.False(t, retryStarted)
 							require.NotNil(t, failure.StreamFailedFrame)
 							require.Equal(t, payload, string(failure.StreamFailedFrame.Payload), "classification must preserve the raw frame used by rules")
 							t.Logf("SSE pool quota observation: semantic_status=%d retry=%t deadline_zero=%t rejection_proof=%t output_bytes=%d retry_started=%t raw_preserved=%t",
-								failure.StatusCode, failure.RetryableOnSameAccount, failure.SameAccountRetryDeadline.IsZero(), failure.QuotaRejectedBeforeExecution,
+								failure.StatusCode, failure.RetryableOnSameAccount, failure.SameAccountRetryDeadline.IsZero(), failure.HTTP429RejectedBeforeExecution,
 								rec.Body.Len(), retryStarted, payload == string(failure.StreamFailedFrame.Payload))
 							require.False(t, failure.RetryableOnSameAccount, "terminal normalized quota must veto same-account pool retry")
 						})
