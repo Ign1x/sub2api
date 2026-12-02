@@ -1294,6 +1294,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_RebuildsUpstreamErrors(t *testin
 		responseBody   string
 		retryAfter     string
 		wantStatus     int
+		wantCode       string
 		wantMessage    string
 		wantRetryAfter string
 	}{
@@ -1324,6 +1325,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_RebuildsUpstreamErrors(t *testin
 			contentType:  "text/html; charset=UTF-8",
 			responseBody: `<!DOCTYPE html><title>secret-upstream.example | 530: Origin DNS error</title>`,
 			wantStatus:   530,
+			wantCode:     "upstream_error",
 			wantMessage:  "Upstream service temporarily unavailable",
 		},
 		{
@@ -1332,6 +1334,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_RebuildsUpstreamErrors(t *testin
 			contentType:  "application/json",
 			responseBody: `{"error":{"message":"secret-upstream.example internal failure"}}`,
 			wantStatus:   http.StatusNotImplemented,
+			wantCode:     "upstream_error",
 			wantMessage:  "Upstream service temporarily unavailable",
 		},
 		{
@@ -1420,7 +1423,11 @@ func TestOpenAIGatewayService_APIKeyPassthrough_RebuildsUpstreamErrors(t *testin
 			}
 			require.Equal(t, "upstream_error", gjson.Get(rec.Body.String(), "error.type").String())
 			require.Equal(t, tt.wantMessage, gjson.Get(rec.Body.String(), "error.message").String())
-			require.False(t, gjson.Get(rec.Body.String(), "error.code").Exists())
+			if tt.wantCode == "" {
+				require.False(t, gjson.Get(rec.Body.String(), "error.code").Exists())
+			} else {
+				require.Equal(t, tt.wantCode, gjson.Get(rec.Body.String(), "error.code").String())
+			}
 			require.False(t, gjson.Get(rec.Body.String(), "error.param").Exists())
 			require.False(t, gjson.Get(rec.Body.String(), "rate_limit").Exists())
 			require.NotContains(t, rec.Body.String(), "secret-upstream.example")

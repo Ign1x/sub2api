@@ -97,6 +97,12 @@ func TestGeminiNativeReasoningPricingUsesExplicitForwardedLevel(t *testing.T) {
 					require.Len(t, upstream.requestBodies, 1)
 					forwardedPath := "generationConfig.thinkingConfig.thinkingLevel"
 					requestedLevel, _ := tc.thinking["thinkingLevel"].(string)
+					wantEffort, multiplier := tc.wantEffort, tc.multiplier
+					if provider == "api_key" && tc.name == "missing_level" {
+						// The explicit -high alias supplies the native level when
+						// the API-key upstream accepts the corresponding base model.
+						requestedLevel, wantEffort, multiplier = "HIGH", "high", 2
+					}
 					if tc.name == "snake_case_high" {
 						forwardedPath = "generation_config.thinking_config.thinking_level"
 						requestedLevel, _ = tc.thinking["thinking_level"].(string)
@@ -105,8 +111,8 @@ func TestGeminiNativeReasoningPricingUsesExplicitForwardedLevel(t *testing.T) {
 						forwardedPath = "request." + forwardedPath
 					}
 					require.Equal(t, requestedLevel, gjson.GetBytes(upstream.requestBodies[0], forwardedPath).String())
-					require.Equal(t, tc.wantEffort, optionalStringValue(result.ReasoningEffort))
-					if tc.wantEffort == "" {
+					require.Equal(t, wantEffort, optionalStringValue(result.ReasoningEffort))
+					if wantEffort == "" {
 						require.Nil(t, result.ReasoningEffort)
 					}
 
@@ -127,10 +133,10 @@ func TestGeminiNativeReasoningPricingUsesExplicitForwardedLevel(t *testing.T) {
 						Result: result, APIKey: apiKey, User: &User{ID: 20}, Account: account,
 					}))
 					require.NotNil(t, usageRepo.lastLog)
-					require.Equal(t, tc.wantEffort, optionalStringValue(usageRepo.lastLog.ReasoningEffort))
-					require.InDelta(t, tc.multiplier, usageRepo.lastLog.TotalCost, 1e-12)
-					require.InDelta(t, tc.multiplier*0.5, usageRepo.lastLog.ActualCost, 1e-12)
-					require.InDelta(t, tc.multiplier*0.5, userRepo.lastAmount, 1e-12)
+					require.Equal(t, wantEffort, optionalStringValue(usageRepo.lastLog.ReasoningEffort))
+					require.InDelta(t, multiplier, usageRepo.lastLog.TotalCost, 1e-12)
+					require.InDelta(t, multiplier*0.5, usageRepo.lastLog.ActualCost, 1e-12)
+					require.InDelta(t, multiplier*0.5, userRepo.lastAmount, 1e-12)
 				})
 			}
 		}

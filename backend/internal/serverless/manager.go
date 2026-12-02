@@ -138,7 +138,11 @@ func (m *Manager) Config(ctx context.Context) (Config, error) {
 		if result.Err != nil {
 			return Config{}, result.Err
 		}
-		return result.Val.(Config), nil
+		config, ok := result.Val.(Config)
+		if !ok {
+			return Config{}, errors.New("invalid routing configuration result")
+		}
+		return config, nil
 	}
 }
 func (m *Manager) Save(ctx context.Context, c Config) error {

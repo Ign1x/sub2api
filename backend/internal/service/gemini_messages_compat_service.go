@@ -2984,11 +2984,11 @@ func (a *Account) forceSynchronousGemini() bool {
 
 func geminiCompleteEvent(body []byte) ([]byte, error) {
 	var event bytes.Buffer
-	event.WriteString("data: ")
+	_, _ = event.WriteString("data: ")
 	if err := json.Compact(&event, body); err != nil {
 		return nil, err
 	}
-	event.WriteString("\n\n")
+	_, _ = event.WriteString("\n\n")
 	return event.Bytes(), nil
 }
 

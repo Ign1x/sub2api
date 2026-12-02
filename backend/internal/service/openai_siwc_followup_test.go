@@ -256,28 +256,30 @@ func (e siwcSessionTestEncryptor) Decrypt(s string) (string, error) {
 
 func TestSIWCEligibilityDoesNotInferFromStatusOrArbitraryText(t *testing.T) {
 	for _, tc := range []struct {
-		status int
-		body   string
+		status   int
+		body     string
+		wantCode string
 	}{
-		{403, `{"error":{"message":"Forbidden"}}`},
-		{502, `{"error":{"message":"Upstream access denied"}}`},
-		{403, `{"input":"subscription_sharing_user_not_eligible"}`},
-		{403, `{"error":{"message":"unrelated quoted subscription_sharing_user_not_eligible text"}}`},
-		{403, `{"error":{"code":"subscription_sharing_user_not_eligible_suffix"}}`},
-		{403, `<html>subscription_sharing_user_not_eligible</html>`},
-		{403, `{"error":"subscription_sharing_user_not_eligible"}`},
-		{403, `{"error":{"code":123}}`},
-		{400, `{"error":{"code":"subscription_sharing_user_not_eligible"}}`},
-		{401, `{"error":{"code":"subscription_sharing_user_not_eligible"}}`},
+		{403, `{"error":{"message":"Forbidden"}}`, ""},
+		{502, `{"error":{"message":"Upstream access denied"}}`, "upstream_error"},
+		{403, `{"input":"subscription_sharing_user_not_eligible"}`, ""},
+		{403, `{"error":{"message":"unrelated quoted subscription_sharing_user_not_eligible text"}}`, ""},
+		{403, `{"error":{"code":"subscription_sharing_user_not_eligible_suffix"}}`, ""},
+		{403, `<html>subscription_sharing_user_not_eligible</html>`, ""},
+		{403, `{"error":"subscription_sharing_user_not_eligible"}`, ""},
+		{403, `{"error":{"code":123}}`, ""},
+		{400, `{"error":{"code":"subscription_sharing_user_not_eligible"}}`, ""},
+		{401, `{"error":{"code":"subscription_sharing_user_not_eligible"}}`, ""},
 	} {
 		t.Run(tc.body, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(recorder)
 			c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
 			a := &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth, Extra: map[string]any{OpenAISIWCEnabledKey: true}}
+			require.False(t, isSIWCEligibilityRejection(a, tc.status, []byte(tc.body)))
 			err := (&OpenAIGatewayService{}).handleErrorResponsePassthrough(context.Background(), &http.Response{StatusCode: tc.status, Header: make(http.Header)}, c, a, nil, []byte(tc.body))
 			require.Error(t, err)
-			require.Empty(t, gjsonString(recorder.Body.Bytes(), "error", "code"))
+			require.Equal(t, tc.wantCode, gjsonString(recorder.Body.Bytes(), "error", "code"))
 		})
 	}
 }
