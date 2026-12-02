@@ -2788,14 +2788,9 @@ func (s *AccountTestService) testGeminiAccountConnection(c *gin.Context, account
 		testModelID = geminiDefaultTestModel(account)
 	}
 
-	// For static upstream credentials with model mapping, map the model
+	requestedModel := testModelID
 	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
-		mapping := account.GetModelMapping()
-		if len(mapping) > 0 {
-			if mappedModel, exists := mapping[testModelID]; exists {
-				testModelID = mappedModel
-			}
-		}
+		testModelID = account.GetMappedModel(testModelID)
 	}
 
 	// Set SSE headers
@@ -2807,6 +2802,7 @@ func (s *AccountTestService) testGeminiAccountConnection(c *gin.Context, account
 
 	// Create test payload (Gemini format)
 	payload := createGeminiTestPayload(testModelID, prompt)
+	payload = applyGeminiEffortAlias(account, requestedModel, testModelID, payload)
 
 	// Build request based on account type
 	var req *http.Request
@@ -2847,7 +2843,17 @@ func (s *AccountTestService) testGeminiAccountConnection(c *gin.Context, account
 		return s.sendHTTPErrorAndEnd(c, resp.StatusCode, fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body)))
 	}
 
-	// Process SSE stream
+	if account.forceSynchronousGemini() {
+		body, err := readUpstreamResponseBodyLimited(resp.Body, resolveUpstreamResponseReadLimit(s.cfg))
+		if err != nil {
+			return s.sendErrorAndEnd(c, "Failed to read upstream Gemini generation")
+		}
+		event, err := geminiCompleteEvent(body)
+		if err != nil {
+			return s.sendErrorAndEnd(c, "Invalid upstream Gemini generation")
+		}
+		return s.processGeminiStream(accountTestResponseContext(c, resp), bytes.NewReader(event))
+	}
 	return s.processGeminiStream(accountTestResponseContext(c, resp), resp.Body)
 }
 
@@ -2929,8 +2935,11 @@ func (s *AccountTestService) buildGeminiAPIKeyRequest(ctx context.Context, accou
 		return nil, err
 	}
 
-	// Use streamGenerateContent for real-time feedback
-	fullURL, err := buildGeminiAIStudioModelActionURL(normalizedBaseURL, modelID, "streamGenerateContent", true)
+	action := "streamGenerateContent"
+	if account.forceSynchronousGemini() {
+		action = "generateContent"
+	}
+	fullURL, err := buildGeminiAIStudioModelActionURL(normalizedBaseURL, modelID, action, action == "streamGenerateContent")
 	if err != nil {
 		return nil, err
 	}

@@ -89,3 +89,22 @@ func TestGeminiAgyForceSyncFailuresAndDefault(t *testing.T) {
 	require.Contains(t, req.URL.String(), "gemini-4-neon:streamGenerateContent?alt=sse")
 	require.Equal(t, geminiSignalTestStopSSE, rec.Body.String())
 }
+
+func TestGeminiAgyAccountTestHonorsForceSync(t *testing.T) {
+	const reply = `{"candidates":[{"content":{"parts":[{"text":"ADMIN_OK"}]},"finishReason":"STOP"}]}`
+	gateway := newGeminiSignalService("application/json", reply)
+	admin := &AccountTestService{cfg: gateway.cfg, httpUpstream: gateway.httpUpstream}
+	a := geminiSignalTestAccount()
+	a.Extra = map[string]any{"gemini_force_sync": true}
+	c, rec := newGeminiNativeTestContext(t)
+	err := admin.testGeminiAccountConnection(c, a, "gemini-4-neon-high", "Reply with ADMIN_OK.")
+	require.NoError(t, err)
+	req := gateway.httpUpstream.(*geminiCompatHTTPUpstreamStub).lastReq
+	require.Equal(t, "/v1beta/models/gemini-4-neon:generateContent", req.URL.Path)
+	require.Empty(t, req.URL.Query().Get("alt"))
+	wire, err := io.ReadAll(req.Body)
+	require.NoError(t, err)
+	require.Equal(t, "HIGH", gjson.GetBytes(wire, "generationConfig.thinkingConfig.thinkingLevel").String())
+	require.Contains(t, rec.Body.String(), `"text":"ADMIN_OK"`)
+	require.Contains(t, rec.Body.String(), `"success":true`)
+}

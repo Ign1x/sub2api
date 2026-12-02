@@ -1219,8 +1219,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 
 	useUpstreamStream := stream
 	upstreamAction := action
-	forceSync, _ := account.Extra["gemini_force_sync"].(bool)
-	buffered := forceSync && account.Platform == PlatformGemini && account.Type == AccountTypeAPIKey && stream && action == "streamGenerateContent"
+	buffered := account.forceSynchronousGemini() && stream && action == "streamGenerateContent"
 	if buffered {
 		useUpstreamStream = false
 		upstreamAction = "generateContent"
@@ -2978,6 +2977,21 @@ func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Co
 	return &ClaudeUsage{}, nil
 }
 
+func (a *Account) forceSynchronousGemini() bool {
+	enabled, _ := a.Extra["gemini_force_sync"].(bool)
+	return enabled && a.Platform == PlatformGemini && a.Type == AccountTypeAPIKey
+}
+
+func geminiCompleteEvent(body []byte) ([]byte, error) {
+	var event bytes.Buffer
+	event.WriteString("data: ")
+	if err := json.Compact(&event, body); err != nil {
+		return nil, err
+	}
+	event.WriteString("\n\n")
+	return event.Bytes(), nil
+}
+
 // An opt-in native API-key upstream can return one complete JSON generation.
 // Retain the complete object (including tool calls, signatures and usage) in
 // one SSE event. A synchronous upstream has no measurable upstream TTFT.
@@ -2986,9 +3000,8 @@ func (s *GeminiMessagesCompatService) sendGeminiSyncAsStream(c *gin.Context, res
 	if err != nil {
 		return nil, err
 	}
-	var event bytes.Buffer
-	event.WriteString("data: ")
-	if err := json.Compact(&event, body); err != nil {
+	event, err := geminiCompleteEvent(body)
+	if err != nil {
 		s.markGeminiEmptyResponse(c, account, true, requestID)
 		return nil, s.writeGoogleError(c, http.StatusBadGateway, "Invalid upstream Gemini generation response")
 	}
@@ -3003,7 +3016,6 @@ func (s *GeminiMessagesCompatService) sendGeminiSyncAsStream(c *gin.Context, res
 		s.markGeminiEmptyResponse(c, account, true, requestID)
 		return nil, s.writeGoogleError(c, http.StatusBadGateway, "Upstream Gemini response had no candidates")
 	}
-	event.WriteString("\n\n")
 	upstreamResponseModelObserverFromContext(c).ObserveGemini(body)
 	observeGeminiImageOutputs(c, body)
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
@@ -3013,7 +3025,7 @@ func (s *GeminiMessagesCompatService) sendGeminiSyncAsStream(c *gin.Context, res
 	c.Header("Cache-Control", "no-cache")
 	c.Header("X-Accel-Buffering", "no")
 	c.Status(resp.StatusCode)
-	_, writeErr := c.Writer.Write(event.Bytes())
+	_, writeErr := c.Writer.Write(event)
 	c.Writer.Flush()
 	return &geminiNativeStreamResult{
 		usage: extractGeminiUsage(body), finished: writeErr == nil, clientDisconnect: writeErr != nil,
