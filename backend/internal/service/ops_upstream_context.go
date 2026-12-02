@@ -487,6 +487,7 @@ type OpenAI400HistoryDiagnostic struct {
 	Applied       bool   `json:"applied"`
 	After409      bool   `json:"after_409"`
 	Decision      string `json:"decision"`
+	Subreason     string `json:"subreason,omitempty"`
 }
 
 func sanitizeOpenAI400HistoryDiagnostic(d *OpenAI400HistoryDiagnostic) *OpenAI400HistoryDiagnostic {
@@ -505,6 +506,20 @@ func sanitizeOpenAI400HistoryDiagnostic(d *OpenAI400HistoryDiagnostic) *OpenAI40
 			"unsupported_agent_content", "current_encrypted_part", "no_historical_ciphertext":
 		default:
 			copy.HistoryReason = ""
+		}
+		if copy.Decision != "no_eligible_history" {
+			copy.Subreason = ""
+		} else {
+			switch copy.Subreason {
+			case "invalid_json", "provider_pointer", "input_not_array", "provider_reference", "provider_compaction",
+				"current_task_missing", "current_task_unreadable", "ciphertext_not_string",
+				"current_reasoning_ciphertext", "current_agent_ciphertext", "current_other_ciphertext",
+				"ciphertext_item_unsupported", "reasoning_field_unsupported", "reasoning_content_unsupported",
+				"reasoning_part_unsupported", "agent_content_unsupported", "current_part_ciphertext",
+				"no_ciphertext_converted", "serialization_failed":
+			default:
+				copy.Subreason = ""
+			}
 		}
 		return &copy
 	default:

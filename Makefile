@@ -1,6 +1,9 @@
 .PHONY: build build-backend build-frontend test test-backend test-frontend test-frontend-critical
 
 FRONTEND_CRITICAL_VITEST := \
+	src/components/admin/operations/__tests__/AccountOpsBalanceStatus.spec.ts \
+	src/api/__tests__/admin.accountOps.spec.ts \
+	src/views/admin/__tests__/AccountOpsView.spec.ts \
 	src/components/account/__tests__/AccountTodayStatsCell.spec.ts \
 	src/components/account/__tests__/UsageProgressBar.spec.ts \
 	src/components/admin/account/__tests__/AccountStatsModal.spec.ts \
@@ -162,6 +165,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/account/__tests__/CNProviderQuotaCell.spec.ts \
 	src/components/account/__tests__/CreateAccountModal.spec.ts \
 	src/components/account/__tests__/EditAccountModal.spec.ts \
+	src/components/account/__tests__/accountRpm.spec.ts \
 	src/components/account/__tests__/credentialsBuilder.spec.ts \
 	src/components/account/__tests__/OpenCodeGoProtocolRulesEditor.spec.ts \
 	src/components/keys/__tests__/BulkEditKeysModal.spec.ts \
@@ -178,6 +182,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/user/__tests__/PaymentView.spec.ts \
 	src/views/user/__tests__/PaymentResultView.spec.ts \
 	src/views/user/__tests__/ChannelStatusView.mode.spec.ts \
+	src/components/user/UserAutoCredit.spec.ts \
+	src/views/user/__tests__/RedeemView.spec.ts \
 	src/components/user/profile/__tests__/ProfileInfoCard.spec.ts \
 	src/components/settings/ServerlessSettings.spec.ts \
 	src/components/settings/AccountPerformanceSettings.spec.ts \

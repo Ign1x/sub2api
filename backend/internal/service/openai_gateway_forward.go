@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
@@ -38,7 +39,7 @@ func normalizeOpenAIResponsesNamespaces(c *gin.Context, account *Account, body [
 		keepToolCallNamespaces := shouldKeepOpenAIResponsesToolCallNamespaces(
 			account, transport, passthroughEnabled, compactPath, body,
 		)
-		body, err = stripOpenAIResponsesInputNamespaces(body, keepToolCallNamespaces)
+		body, err = stripOpenAIResponsesInputNamespacesForEndpoint(body, keepToolCallNamespaces, compactPath)
 		if err != nil {
 			setOpsUpstreamError(c, http.StatusBadRequest, err.Error(), "")
 			c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{
@@ -107,8 +108,20 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 		account = view
 	}
+	snapshot := openAIAgentRecoveryFromContext(ctx)
+	frozen, _ := ctx.Value(deepSeekFrozenCatalogKey{}).(bool)
+	protected := account.Platform != PlatformDeepseek && snapshot.preservesHistory()
+	if protected && !frozen {
+		frozen = hasDeepSeekCatalog(snapshot.replaySource)
+	}
+	if err := checkDeepSeekCatalog(body, deepSeekCatalogKinds{}, isOpenAIResponsesLiteHeader(c.GetHeader(responsesLiteHeader)), protected, frozen); err != nil {
+		return nil, rejectGatewayRequest(c, writeResponsesError, err.Error(), err)
+	}
+	if err := s.checkDeepSeekChatBridge(ctx, c, account, body, APIProtocolResponses, ""); err != nil {
+		return nil, rejectGatewayRequest(c, writeResponsesError, err.Error(), err)
+	}
 	ctx = s.withOAuth429Routing(ctx, gjson.GetBytes(body, "model").String(), IsOpenAIResponsesCompactPath(c))
-	preparedCtx, preparedBody, prepareErr := s.prepareOpenAIAgentOAuthReplay(ctx, account, body)
+	preparedCtx, preparedBody, prepareErr := s.prepareOpenAIAgentOAuthReplayForTransport(ctx, account, body, GetOpenAIClientTransport(c) != OpenAIClientTransportWS)
 	if prepareErr != nil {
 		return nil, prepareErr
 	}
@@ -180,6 +193,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		return nil, err
 	}
 	ctx = withOpenAITransportRoute(ctx, "http", "native", "", "")
+	body = filterDeepSeekRequest(body, account)
 	beginUpstreamResponseModelObservation(c)
 	ClearActualOpenAIUpstreamEndpoint(c)
 	// A failed account attempt must not leave a bypass reason on a later BPS response.
@@ -284,6 +298,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	// The SDK adapter owns Lite declarations, custom tools, replay item IDs,
 	// namespaces and compaction. Do not lower them to generic OpenAI API shapes.
 	if account.IsCopilotSDKEnabled() {
+		body, _ = apicompat.ApplyCodexLegacyContext(ctx, body)
 		view := newOpenAIRequestView(body)
 		SetActualOpenAIUpstreamEndpoint(c, openAIResponsesUpstreamEndpoint)
 		return s.forwardOpenAIPassthrough(ctx, c, account, body, body, view.Model, false,
@@ -299,7 +314,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	}
 	legacyIngressBody, legacyIngressChanged, legacyIngressErr := normalizeOpenAIResponsesLegacyIngressWithConfig(s.cfg, body)
 	if legacyIngressErr != nil {
-		return nil, legacyIngressErr
+		return nil, rejectGatewayRequest(c, writeResponsesError, legacyIngressErr.Error(), legacyIngressErr)
 	}
 	if legacyIngressChanged {
 		body = legacyIngressBody
@@ -577,7 +592,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 		decoded, decodeErr := requestView.Decode(c)
 		if decodeErr != nil {
-			return nil, decodeErr
+			return nil, rejectGatewayRequest(c, writeResponsesError, "Failed to parse request body", decodeErr)
 		}
 		reqBody = decoded
 		return reqBody, nil
@@ -2271,7 +2286,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 	if err := applyMappedGPT55LiteCompatibility(req, account, body); err != nil {
 		return nil, err
 	}
-	return req, nil
+	return withDeepseekWireFiles(req, account, APIProtocolResponses, body), nil
 }
 
 // codexIdentityOverrideUA 返回账号级显式配置的出站 User-Agent，供强制统一身份时作为覆写来源。
