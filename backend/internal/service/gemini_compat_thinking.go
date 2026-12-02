@@ -216,6 +216,42 @@ func setGeminiThinkingField(body []byte, field string, value any) []byte {
 	return updated
 }
 
+// Keep an explicit client or key-policy decision. A suffix supplies the level
+// when the native generation request has no thinking level or budget yet.
+func applyGeminiEffortAlias(account *Account, requested, upstream string, body []byte) []byte {
+	if account.Platform != PlatformGemini || geminiThinkingParamForModel(upstream) != geminiThinkingParamLevel || geminiModelNameCarriesThinkingTier(upstream) {
+		return body
+	}
+	if _, level, ok := geminiEffortModel(requested); ok {
+		return withGeminiModelEffort(body, level)
+	}
+	return body
+}
+
+func withGeminiModelEffort(body []byte, level string) []byte {
+	generation := "generationConfig"
+	if !gjson.GetBytes(body, generation).Exists() && gjson.GetBytes(body, "generation_config").Exists() {
+		generation = "generation_config"
+	}
+	config := generation + ".thinkingConfig"
+	field := "thinkingLevel"
+	if !gjson.GetBytes(body, config).Exists() && gjson.GetBytes(body, generation+".thinking_config").Exists() {
+		config = generation + ".thinking_config"
+		field = "thinking_level"
+	}
+	thinking := gjson.GetBytes(body, config)
+	for _, key := range []string{"thinkingLevel", "thinking_level", "thinkingBudget", "thinking_budget"} {
+		if thinking.Get(key).Exists() {
+			return body
+		}
+	}
+	updated, err := sjson.SetBytes(body, config+"."+field, level)
+	if err != nil {
+		return body
+	}
+	return updated
+}
+
 // isGeminiThoughtPart 判断响应 part 是否为思考摘要。
 func isGeminiThoughtPart(part map[string]any) bool {
 	thought, _ := part["thought"].(bool)

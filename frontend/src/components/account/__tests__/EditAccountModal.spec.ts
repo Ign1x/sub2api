@@ -3653,6 +3653,19 @@ describe('EditAccountModal gemini explicit cache upstream switch', () => {
     expect(wrapper.find('[data-testid="explicit-cache-upstream-section"]').exists()).toBe(false)
   })
 
+  it.each([false, true])('edits native Gemini force-sync when initially %s', async (enabled) => {
+    const account = buildGeminiApiKeyAccount({ base_url: 'https://gemini.example' })
+    account.extra = enabled ? { gemini_force_sync: true } : {}
+    updateAccountMock.mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    const toggle = wrapper.get('[data-testid="gemini-force-sync"]')
+    expect(toggle.attributes('aria-checked')).toBe(String(enabled))
+    await toggle.trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.gemini_force_sync).toBe(!enabled)
+  })
+
   it('loads and saves the switch and ttl limit for a custom upstream', async () => {
     const account = buildGeminiApiKeyAccount({
       base_url: 'https://upstream.example.com',

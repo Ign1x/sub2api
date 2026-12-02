@@ -215,7 +215,8 @@ func TestGeminiNativeModelsUsesDeclaredMappings(t *testing.T) {
 		"gemini-3.8-flash":                   http.StatusOK,
 		"gemini-3.1-pro-preview-customtools": http.StatusOK,
 		"gemini-synced-custom":               http.StatusOK,
-		"gemini-4-argon-high":                http.StatusNotFound,
+		"gemini-4-argon-high":                http.StatusOK,
+		"gemini-4-unknown-high":              http.StatusNotFound,
 	} {
 		rec := f.get(model)
 		require.Equal(t, status, rec.Code, model+": "+rec.Body.String())

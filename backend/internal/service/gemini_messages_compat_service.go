@@ -610,6 +610,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	geminiReq = ensureGeminiFunctionCallThoughtSignatures(geminiReq)
 	includeThoughts := req.Stream && claudeRequestEnablesThinking(body)
 	geminiReq = applyGeminiCompatThinkingConfig(geminiReq, body, mappedModel, includeThoughts)
+	geminiReq = applyGeminiEffortAlias(account, originalModel, mappedModel, geminiReq)
 	originalClaudeBody := body
 
 	proxyURL := ""
@@ -862,6 +863,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 					logger.LegacyPrintf("service.gemini_messages_compat", "Gemini account %d: detected signature-related 400, retrying with downgraded Claude blocks (%s)", account.ID, stageName)
 					// 降级只改写历史块，思考参数沿用客户端原始请求。
 					geminiReq = applyGeminiCompatThinkingConfig(retryGeminiReq, originalClaudeBody, mappedModel, includeThoughts)
+					geminiReq = applyGeminiEffortAlias(account, originalModel, mappedModel, geminiReq)
 					sleepGeminiBackoff(1)
 					continue
 				}
@@ -1203,6 +1205,9 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
 		mappedModel = account.GetMappedModel(originalModel)
 	}
+	if action != "countTokens" {
+		body = applyGeminiEffortAlias(account, originalModel, mappedModel, body)
+	}
 	if action != "countTokens" && geminiImageGenerationDenied(c, body, originalModel, mappedModel) {
 		return nil, s.writeGoogleError(c, http.StatusBadRequest, ImageGenerationPermissionMessage())
 	}
@@ -1214,6 +1219,12 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 
 	useUpstreamStream := stream
 	upstreamAction := action
+	forceSync, _ := account.Extra["gemini_force_sync"].(bool)
+	buffered := forceSync && account.Platform == PlatformGemini && account.Type == AccountTypeAPIKey && stream && action == "streamGenerateContent"
+	if buffered {
+		useUpstreamStream = false
+		upstreamAction = "generateContent"
+	}
 	if account.Type == AccountTypeOAuth && !stream && action == "generateContent" && strings.TrimSpace(account.GetCredential("project_id")) != "" {
 		// Code Assist's non-streaming generateContent may return no content; use streaming upstream and aggregate.
 		useUpstreamStream = true
@@ -1645,7 +1656,15 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	clientDisconnect := false
 	streamFinished := false
 
-	if stream {
+	if buffered {
+		result, err := s.sendGeminiSyncAsStream(c, resp, account, requestID)
+		if err != nil {
+			return nil, err
+		}
+		usage = result.usage
+		clientDisconnect = result.clientDisconnect
+		streamFinished = result.finished
+	} else if stream {
 		streamRes, err := s.handleNativeStreamingResponse(c, resp, startTime, isOAuth, account, requestID)
 		if err != nil {
 			return nil, err
@@ -2957,6 +2976,48 @@ func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Co
 		return u, nil
 	}
 	return &ClaudeUsage{}, nil
+}
+
+// An opt-in native API-key upstream can return one complete JSON generation.
+// Retain the complete object (including tool calls, signatures and usage) in
+// one SSE event. A synchronous upstream has no measurable upstream TTFT.
+func (s *GeminiMessagesCompatService) sendGeminiSyncAsStream(c *gin.Context, resp *http.Response, account *Account, requestID string) (*geminiNativeStreamResult, error) {
+	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	if err != nil {
+		return nil, err
+	}
+	var event bytes.Buffer
+	event.WriteString("data: ")
+	if err := json.Compact(&event, body); err != nil {
+		s.markGeminiEmptyResponse(c, account, true, requestID)
+		return nil, s.writeGoogleError(c, http.StatusBadGateway, "Invalid upstream Gemini generation response")
+	}
+	if sig, ok := detectGeminiResponseSignalInBody(body); ok {
+		s.markGeminiResponseSignal(c, account, sig, true, requestID)
+		if sig.Kind == geminiSignalError {
+			return nil, s.writeGoogleError(c, sig.Status, sig.Message)
+		}
+	}
+	candidate := gjson.GetBytes(body, "candidates.0")
+	if !candidate.IsObject() && !gjson.GetBytes(body, "promptFeedback.blockReason").Exists() {
+		s.markGeminiEmptyResponse(c, account, true, requestID)
+		return nil, s.writeGoogleError(c, http.StatusBadGateway, "Upstream Gemini response had no candidates")
+	}
+	event.WriteString("\n\n")
+	upstreamResponseModelObserverFromContext(c).ObserveGemini(body)
+	observeGeminiImageOutputs(c, body)
+	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	c.Writer.Header().Del("Content-Encoding")
+	c.Writer.Header().Del("Content-Length")
+	c.Header("Content-Type", "text/event-stream")
+	c.Header("Cache-Control", "no-cache")
+	c.Header("X-Accel-Buffering", "no")
+	c.Status(resp.StatusCode)
+	_, writeErr := c.Writer.Write(event.Bytes())
+	c.Writer.Flush()
+	return &geminiNativeStreamResult{
+		usage: extractGeminiUsage(body), finished: writeErr == nil, clientDisconnect: writeErr != nil,
+	}, nil
 }
 
 func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, isOAuth bool, account *Account, upstreamRequestID string) (*geminiNativeStreamResult, error) {

@@ -1899,6 +1899,8 @@ export default {
                   }
                 },      // Gemini specific (platform-wide)
       gemini: {
+        forceSync: 'Force synchronous generation',
+        forceSyncDesc: 'For native Gemini streaming requests, call the synchronous upstream endpoint and send the complete response in one event.',
         helpButton: 'Help',
         helpDialog: {
           title: 'Gemini Usage Guide',

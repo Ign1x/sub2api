@@ -129,6 +129,7 @@ func (s *GeminiMessagesCompatService) forwardGeminiOpenAICompat(
 	}
 	geminiReq = ensureGeminiFunctionCallThoughtSignatures(geminiReq)
 	geminiReq = applyGeminiCompatThinkingConfig(geminiReq, claudeBody, mappedModel, clientStream)
+	geminiReq = applyGeminiEffortAlias(account, originalModel, mappedModel, geminiReq)
 	geminiReq, err = applyGeminiChatResponseFormat(geminiReq, responseFormat, mappedModel)
 	if err != nil {
 		// 排队心跳可能已提交 SSE 响应头，此时使用流内错误，不能追加裸 JSON。

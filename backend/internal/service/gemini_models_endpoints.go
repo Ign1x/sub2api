@@ -206,6 +206,11 @@ func (s *GeminiMessagesCompatService) ForwardGetModel(ctx context.Context, accou
 		return nil, errors.New("account is nil")
 	}
 	if !account.IsVertexServiceAccount() {
+		if account.Platform == PlatformGemini && account.Type == AccountTypeAPIKey {
+			if _, _, ok := geminiEffortModel(model); ok {
+				model = account.GetMappedModel(model)
+			}
+		}
 		return s.forwardGeminiModelsGET(ctx, account, "/v1beta/models/"+model)
 	}
 	if account.IsVertexAPIKey() {

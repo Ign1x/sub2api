@@ -3511,6 +3511,7 @@
       </div>
 
       <AnthropicNonstreamToggle v-if="form.platform === 'anthropic'" v-model="anthropicNonstreamToStreamEnabled" />
+      <GeminiForceSyncToggle v-if="form.platform === 'gemini' && form.type === 'apikey'" v-model="geminiForceSync" />
 
       <!-- Anthropic API Key 自动透传开关 -->
       <div
@@ -4473,6 +4474,7 @@ import { applyExplicitCacheUpstreamCredentials, isOfficialGeminiBaseUrl } from '
 import OpenCodeGoProtocolRulesEditor from '@/components/account/OpenCodeGoProtocolRulesEditor.vue'
 import HeaderOverrideEditor from '@/components/account/HeaderOverrideEditor.vue'
 import AnthropicNonstreamToggle from '@/components/account/AnthropicNonstreamToggle.vue'
+import GeminiForceSyncToggle from '@/components/account/GeminiForceSyncToggle.vue'
 import { allSelectedGroupsEnableLongContextPricing } from '@/components/account/longContextBilling'
 import {
   applyAntigravityProjectID,
@@ -4561,7 +4563,13 @@ const withAccountExtraSettings = (extra?: Record<string, unknown>): Record<strin
     throw new Error(t('admin.accounts.costMultiplierInvalid'))
   }
   const name = upstreamRequestIdHeader.value.trim()
-  return { ...(extra || {}), cost_multiplier: costMultiplier.value, ...(name ? { upstream_request_id_header: name } : {}), ...(form.platform === 'anthropic' && anthropicNonstreamToStreamEnabled.value ? { anthropic_nonstream_to_stream: true } : {}) }
+  return {
+    ...(extra || {}),
+    cost_multiplier: costMultiplier.value,
+    ...(name ? { upstream_request_id_header: name } : {}),
+    ...(form.platform === 'anthropic' && anthropicNonstreamToStreamEnabled.value ? { anthropic_nonstream_to_stream: true } : {}),
+    ...(form.platform === 'gemini' && form.type === 'apikey' && geminiForceSync.value ? { gemini_force_sync: true } : {})
+  }
 }
 
 const baseUrlHint = computed(() => {
@@ -5150,6 +5158,7 @@ const codexFingerprintModeOptions = computed(() => [
 ])
 type AnthropicAPIKeyAuthScheme = 'x_api_key' | 'authorization_bearer'
 const anthropicNonstreamToStreamEnabled = ref(false)
+const geminiForceSync = ref(false)
 const anthropicPassthroughEnabled = ref(false)
 const anthropicStripClaudeCodeIdentityEnabled = ref(false)
 const cacheTtlBillingFromRequestEnabled = ref(false)
@@ -6270,6 +6279,7 @@ const resetForm = () => {
   codexCLIOnlyAppServerEnabled.value = false
   codexFingerprintMode.value = 'off'
   anthropicNonstreamToStreamEnabled.value = false
+  geminiForceSync.value = false
   anthropicPassthroughEnabled.value = false
   anthropicStripClaudeCodeIdentityEnabled.value = false
   cacheTtlBillingFromRequestEnabled.value = false

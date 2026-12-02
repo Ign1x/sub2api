@@ -1993,6 +1993,8 @@ export default {
       },
       // Gemini specific (platform-wide)
       gemini: {
+        forceSync: '强制同步生成',
+        forceSyncDesc: 'Gemini 原生流式请求在此帐号上使用同步上游接口。生成结束后，客户端一次收到完整响应。',
         helpButton: '使用帮助',
         helpDialog: {
           title: 'Gemini 使用指南',

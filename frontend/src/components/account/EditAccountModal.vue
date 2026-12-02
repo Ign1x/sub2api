@@ -2784,6 +2784,7 @@
       </section>
 
       <AnthropicNonstreamToggle v-if="editingAccount?.platform === 'anthropic'" v-model="anthropicNonstreamToStreamEnabled" />
+      <GeminiForceSyncToggle v-if="editingAccount?.platform === 'gemini' && editingAccount.type === 'apikey'" v-model="geminiForceSync" />
 
       <!-- Anthropic API Key 自动透传开关 -->
       <div
@@ -3976,6 +3977,7 @@ import {
 import OpenCodeGoProtocolRulesEditor from '@/components/account/OpenCodeGoProtocolRulesEditor.vue'
 import HeaderOverrideEditor from '@/components/account/HeaderOverrideEditor.vue'
 import AnthropicNonstreamToggle from '@/components/account/AnthropicNonstreamToggle.vue'
+import GeminiForceSyncToggle from '@/components/account/GeminiForceSyncToggle.vue'
 import OllamaCloudUsageSettings from '@/components/account/OllamaCloudUsageSettings.vue'
 import {
   applyAntigravityProjectID,
@@ -4865,6 +4867,7 @@ type CodexImageToolMode = 'inherit' | 'enabled' | 'disabled' | 'block'
 const codexImageToolMode = ref<CodexImageToolMode>('inherit')
 type AnthropicAPIKeyAuthScheme = 'x_api_key' | 'authorization_bearer'
 const anthropicNonstreamToStreamEnabled = ref(false)
+const geminiForceSync = ref(false)
 const anthropicPassthroughEnabled = ref(false)
 const anthropicStripClaudeCodeIdentityEnabled = ref(false)
 const cacheTtlBillingFromRequestEnabled = ref(false)
@@ -5481,6 +5484,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   codexFingerprintMode.value = 'off'
   codexImageToolMode.value = 'inherit'
   anthropicNonstreamToStreamEnabled.value = newAccount.platform === 'anthropic' && extra?.anthropic_nonstream_to_stream === true
+  geminiForceSync.value = newAccount.platform === 'gemini' && newAccount.type === 'apikey' && extra?.gemini_force_sync === true
   anthropicPassthroughEnabled.value = false
   anthropicStripClaudeCodeIdentityEnabled.value = false
   cacheTtlBillingFromRequestEnabled.value = false
@@ -7618,6 +7622,9 @@ const handleSubmit = async () => {
     // This API-only setting has no editor control. Omit the loaded value so
     // the repository keeps the latest basis, including a concurrent clear.
     delete costExtra.token_procurement_basis
+    if (editingAccount.value.platform === 'gemini' && editingAccount.value.type === 'apikey') {
+      costExtra.gemini_force_sync = geminiForceSync.value
+    }
     const originalPrices = readImagePrices(editingAccount.value.extra)
     if (purchaseTiers.some(tier => String(imagePurchasePrices.value[tier]) !== String(originalPrices[tier]))) {
       const prices: Record<string, number> = {}

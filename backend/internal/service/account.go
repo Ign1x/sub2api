@@ -1103,6 +1103,11 @@ func normalizeRequestedModelForLookup(platform, requestedModel string) string {
 	if platform != PlatformGemini && platform != PlatformAntigravity {
 		return trimmed
 	}
+	if platform == PlatformGemini {
+		if base, _, ok := geminiEffortModel(trimmed); ok {
+			return base
+		}
+	}
 	if trimmed == "gemini-3.1-pro-preview-customtools" {
 		return "gemini-3.1-pro-preview"
 	}
@@ -1237,6 +1242,11 @@ func (a *Account) GetMappedModel(requestedModel string) string {
 func (a *Account) ResolveMappedModel(requestedModel string) (mappedModel string, matched bool) {
 	mapping := a.GetModelMapping()
 	if len(mapping) == 0 {
+		if a.Platform == PlatformGemini {
+			if base, _, ok := geminiEffortModel(requestedModel); ok {
+				return base, true
+			}
+		}
 		return requestedModel, false
 	}
 	if mappedModel, matched := resolveRequestedModelInMapping(mapping, requestedModel); matched {
