@@ -28,7 +28,6 @@ func TestOpenAI400HistoryRefusalSubreasons(t *testing.T) {
 		{"no task", `{"input":[` + old + `]}`, "current_task_missing"},
 		{"unreadable task", `{"input":[` + old + `,{"role":"user","content":[]}]}`, "current_task_unreadable"},
 		{"invalid ciphertext", `{"input":[{"type":"reasoning","encrypted_content":{}},` + task + `]}`, "ciphertext_not_string"},
-		{"current reasoning", `{"input":[` + task + `,` + old + `]}`, "current_reasoning_ciphertext"},
 		{"current agent", `{"input":[{"type":"agent_message","encrypted_content":"fixture-private-agent","content":"fixture current task"}]}`, "current_agent_ciphertext"},
 		{"current unknown", `{"input":[` + task + `,{"type":"fixture-private-kind","encrypted_content":"fixture-private"}]}`, "current_other_ciphertext"},
 		{"historical unknown", `{"input":[{"type":"fixture-private-kind","encrypted_content":"fixture-private"},` + task + `]}`, "ciphertext_item_unsupported"},
@@ -38,7 +37,7 @@ func TestOpenAI400HistoryRefusalSubreasons(t *testing.T) {
 		{"agent shape", `{"input":[{"type":"agent_message","encrypted_content":"fixture-private","content":{}},` + task + `]}`, "agent_content_unsupported"},
 		{"current tool part", `{"input":[` + old + `,` + task + `,{"type":"function_call_output","call_id":"fixture-private-call","output":[{"type":"encrypted_content","encrypted_content":"fixture-private-result"}]}]}`, "current_part_ciphertext"},
 		{"no ciphertext", `{"input":[` + task + `]}`, "no_ciphertext_converted"},
-		{"partial conversion then refusal", `{"input":[` + old + `,` + task + `,` + old + `]}`, "current_reasoning_ciphertext"},
+		{"partial conversion then refusal", `{"input":[` + old + `,` + task + `,{"type":"agent_message","content":"fixture current task","encrypted_content":"fixture-private-agent"}]}`, "current_agent_ciphertext"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source := []byte(tc.body)
@@ -51,6 +50,16 @@ func TestOpenAI400HistoryRefusalSubreasons(t *testing.T) {
 			require.NotNil(t, d)
 			require.Equal(t, reason, d.Subreason, "every emitted reason survives the Ops allowlist")
 		})
+	}
+	for _, body := range []string{
+		`{"input":[` + task + `,` + old + `]}`,
+		`{"input":[` + old + `,` + task + `,` + old + `]}`,
+	} {
+		clean, changed, reason := inspectOpenAI400HistoryOmission([]byte(body), true)
+		require.True(t, changed, "reasoning in supplied input is prior model output")
+		require.Empty(t, reason)
+		require.Contains(t, string(clean), "fixture current task")
+		require.NotContains(t, string(clean), "fixture-old-private")
 	}
 	clean, changed, reason := inspectOpenAI400HistoryOmission(history400Body(history400Input, false), true)
 	legacy, legacyChanged := omitOpenAIHistoricalCiphertextForRecovery(history400Body(history400Input, false), true)
@@ -67,7 +76,7 @@ func TestOpenAI400HistoryRefusalSubreasons(t *testing.T) {
 func TestOpenAI400HistorySubreasonForwardAndSanitize(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		t.Run(fmt.Sprint(stream), func(t *testing.T) {
-			body := history400Body(`[{"role":"user","content":"fixture task"},{"type":"reasoning","encrypted_content":"fixture-private-ciphertext","summary":[]},{"type":"reasoning","encrypted_content":"fixture-private-second","summary":[]}]`, stream)
+			body := history400Body(`[{"role":"user","content":"fixture task"},{"type":"reasoning","encrypted_content":"fixture-private-ciphertext","summary":[]},{"type":"agent_message","content":"fixture current task","encrypted_content":"fixture-private-second"}]`, stream)
 			upstream := &httpUpstreamSequenceRecorder{responses: []*http.Response{{StatusCode: 400,
 				Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(history400Failure))}}}
 			svc := newStreamLineageHTTPService(upstream)
@@ -82,7 +91,7 @@ func TestOpenAI400HistorySubreasonForwardAndSanitize(t *testing.T) {
 			d := openAI400HistoryDiagnostic(c)
 			require.NotNil(t, d)
 			require.Equal(t, "no_eligible_history", d.Decision)
-			require.Equal(t, "current_reasoning_ciphertext", d.Subreason)
+			require.Equal(t, "current_agent_ciphertext", d.Subreason)
 			require.False(t, d.Applied)
 			events, ok := c.Get(OpsUpstreamErrorsKey)
 			require.True(t, ok)
@@ -92,10 +101,10 @@ func TestOpenAI400HistorySubreasonForwardAndSanitize(t *testing.T) {
 			require.Equal(t, d.Subreason, stored[0].EncryptedHistory400.Subreason)
 			entry := &OpsInsertErrorLogInput{UpstreamErrors: stored}
 			require.NoError(t, sanitizeOpsUpstreamErrors(entry))
-			require.Contains(t, *entry.UpstreamErrorsJSON, `"subreason":"current_reasoning_ciphertext"`)
+			require.Contains(t, *entry.UpstreamErrorsJSON, `"subreason":"current_agent_ciphertext"`)
 			require.NotContains(t, *entry.UpstreamErrorsJSON, "fixture-private-ciphertext")
 			d.Subreason = "fixture-private-field"
-			require.Equal(t, "current_reasoning_ciphertext", stored[0].EncryptedHistory400.Subreason, "snapshot must be independent")
+			require.Equal(t, "current_agent_ciphertext", stored[0].EncryptedHistory400.Subreason, "snapshot must be independent")
 		})
 	}
 	for _, decision := range []string{"no_eligible_history", "same_account_retry_scheduled"} {
