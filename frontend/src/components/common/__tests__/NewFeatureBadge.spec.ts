@@ -23,6 +23,12 @@ describe('NewFeatureBadge', () => {
 
 
   it.each([
+    ['customer theme presets', NEW_FEATURE_NOTICES.customerThemes],
+    ['moderation excluded accounts', NEW_FEATURE_NOTICES.moderationExcludedAccounts],
+    ['Codex hidden automatic modes', NEW_FEATURE_NOTICES.codexHiddenAutoModes],
+    ['account scheduling thresholds', NEW_FEATURE_NOTICES.accountSchedulingThresholds],
+    ['error request insights', NEW_FEATURE_NOTICES.errorRequestInsights],
+    ['operations error report details', NEW_FEATURE_NOTICES.opsErrorReportDetails],
     ['non-streaming group protection', NEW_FEATURE_NOTICES.groupNonStreamAntiDistillation],
     ['Resend email provider', NEW_FEATURE_NOTICES.resendEmailProvider],
     ['channelResponseModel', NEW_FEATURE_NOTICES.channelResponseModel],
@@ -40,6 +46,7 @@ describe('NewFeatureBadge', () => {
     ['user live load', NEW_FEATURE_NOTICES.userLiveLoad],
     ['usage records API', NEW_FEATURE_NOTICES.usageRecordsApi],
     ['Free UltraFast', NEW_FEATURE_NOTICES.groupFreeUltrafast],
+    ['OAuth-only forced Fast / UltraFast', NEW_FEATURE_NOTICES.groupForcedTierOAuthOnly],
     ['force UltraFast', NEW_FEATURE_NOTICES.groupForceUltrafast],
     ['passthrough model filter', NEW_FEATURE_NOTICES.passthroughModelFilter],
     ['Vertex multi-region', NEW_FEATURE_NOTICES.vertexMultiRegion],

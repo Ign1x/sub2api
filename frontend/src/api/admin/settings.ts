@@ -776,6 +776,7 @@ export interface SystemSettings {
   // Subscription feature switch (user sidebar "My Subscriptions" entry)
   subscription_enabled: boolean;
   api_key_multi_group_enabled?: boolean;
+  api_key_group_quality_routing_enabled?: boolean;
 
   // Model Plaza feature switches + description
   model_plaza_enabled: boolean;
@@ -796,6 +797,7 @@ export interface SystemSettings {
   openai_fast_policy_settings?: OpenAIFastPolicySettings;
 
   // Allow user view error requests
+  error_requests_balance_mode: 'hide' | 'collapse';
   allow_user_view_error_requests: boolean;
   usage_show_long_context_badge: boolean;
   usage_show_cache_rate: boolean;
@@ -1143,6 +1145,7 @@ export interface UpdateSettingsRequest {
   // Subscription feature switch
   subscription_enabled?: boolean;
   api_key_multi_group_enabled?: boolean;
+  api_key_group_quality_routing_enabled?: boolean;
 
   // Model Plaza feature switches + description
   model_plaza_enabled?: boolean;
@@ -1162,6 +1165,7 @@ export interface UpdateSettingsRequest {
   // OpenAI fast/flex policy
   openai_fast_policy_settings?: OpenAIFastPolicySettings;
 
+  error_requests_balance_mode?: 'hide' | 'collapse';
   allow_user_view_error_requests?: boolean;
   usage_show_long_context_badge?: boolean;
   usage_show_cache_rate?: boolean;

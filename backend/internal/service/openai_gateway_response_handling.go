@@ -119,7 +119,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		c.Header("X-Accel-Buffering", "no")
 	}
 
-	w := c.Writer
+	displayWriter := &openAIRecoveryDisplayWriter{ResponseWriter: c.Writer}
+	defer displayWriter.finish()
+	var w gin.ResponseWriter = displayWriter
 	_, ok := w.(http.Flusher)
 	if !ok {
 		return nil, errors.New("streaming not supported")
@@ -579,7 +581,12 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if errText := strings.TrimSpace(scanErr.Error()); errText != "" {
 				msg += ": " + errText
 			}
-			return resultWithUsage(), s.newOpenAIStreamFailoverError(c, account, false, upstreamRequestID, nil, msg), true
+			failoverErr := s.newOpenAIStreamFailoverError(c, account, false, upstreamRequestID, nil, msg)
+			// A reset/EOF before the first client byte is the shared-connection
+			// incident from #8933, not an account failure: Forward replays it once
+			// on the same account instead of switching accounts.
+			failoverErr.ConnectionResetBeforeOutput = isOpenAIUpstreamConnectionResetError(scanErr)
+			return resultWithUsage(), failoverErr, true
 		}
 		// 客户端已断开时，上游出错仅影响体验，不影响计费；返回已收集 usage
 		if clientDisconnected {
@@ -2107,6 +2114,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		}
 	}
 
+	body = cleanOpenAIRecoveryDisplayPayload(body)
 	deliveryErr := observeOpenAIAgentRecoveryOutput(c, body, false)
 	if deliveryErr == nil && !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
 		deliveryErr = writeOpenAINonStreamingBody(c, resp.StatusCode, contentType, body)
@@ -2235,6 +2243,7 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 			contentType = "text/event-stream"
 		}
 	}
+	body = cleanOpenAIRecoveryDisplayPayload(body)
 	deliveryErr := observeOpenAIAgentRecoveryOutput(c, body, false)
 	if deliveryErr == nil && !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
 		// 上游的 Content-Type（text/event-stream）已复制到响应头，而 c.Data
@@ -2432,6 +2441,11 @@ func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string
 	if rewritten, changed := normalizeOpenAIStreamClientErrorCode(updated, eventType); changed {
 		updated = rewritten
 	}
+	next, ok := stripOpenAISafetyReviewDetailsForClientEvent(updated, eventType)
+	if !ok {
+		return payload, false
+	}
+	updated = next
 	if !isFailedEvent {
 		return updated, !bytes.Equal(updated, payload)
 	}

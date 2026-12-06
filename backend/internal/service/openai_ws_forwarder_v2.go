@@ -407,7 +407,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			!c.Writer.Written() && !IsResponseCommitted(c) && turnState == "" &&
 			ctx.Value(openAIWSHandshakeReplayKey{}) == true &&
 			OpenAIWSAgentRecoveryCanRetry(ctx) && !OpenAIAgentRecoveryNoReplay(ctx) && codexWSAnchorFromContext(ctx) == nil &&
-			openAIWSHandshakePayloadPortable(payloadAsJSONBytes(payload)) &&
+			s.openAIWSAccountReplayPayloadPortable(payloadAsJSONBytes(payload)) &&
 			errors.As(err, &dialErr) && dialErr != nil &&
 			(isOpenAIExplicitAccountCredential401(dialErr.StatusCode, dialErr.ResponseHeaders, dialErr.ResponseBody) ||
 				isOpenAIExplicitQuota429(dialErr.StatusCode, dialErr.ResponseHeaders, dialErr.ResponseBody)) {
@@ -766,6 +766,9 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		if accelerateHTTPSSE && !wroteDownstream {
 			publishHandshakeTurnState()
 		}
+		if stripped, ok := stripOpenAISafetyReviewDetailsForClient(message); ok {
+			message = stripped
+		}
 		frame := make([]byte, 0, len(message)+8)
 		frame = append(frame, "data: "...)
 		frame = append(frame, message...)
@@ -1016,7 +1019,7 @@ readLoop:
 				ctx.Value(openAIWSHandshakeReplayKey{}) == true &&
 				OpenAIWSAgentRecoveryCanRetry(ctx) && !OpenAIAgentRecoveryNoReplay(ctx) &&
 				codexWSAnchorFromContext(ctx) == nil && regionalMeterAttemptFrom(ctx) == nil &&
-				openAIWSStreamQuotaReplayStatus(message) && openAIWSHandshakePayloadPortable(payloadAsJSONBytes(payload)) {
+				openAIWSStreamQuotaReplayStatus(message) && s.openAIWSAccountReplayPayloadPortable(payloadAsJSONBytes(payload)) {
 				// Do not publish A's buffered control frames or handshake state to
 				// B. Known usage stays attached to A; absence of usage stays unknown.
 				// The handler now owns the final wire format, including JSON if
@@ -1255,7 +1258,7 @@ readLoop:
 			responseID = strings.TrimSpace(gjson.GetBytes(finalResponse, "id").String())
 		}
 
-		c.Data(http.StatusOK, "application/json", finalResponse)
+		c.Data(http.StatusOK, "application/json", stripOpenAISafetyReviewDetailsFromFailedResponseForClient(finalResponse))
 	} else {
 		flushStreamWriter(true)
 	}

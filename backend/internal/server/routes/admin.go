@@ -39,6 +39,7 @@ func RegisterAdminRoutes(
 	admin.Use(middleware.AdminComplianceGuard(settingService))
 	// 受限密钥的账户操作走独立资源校验，普通管理员保持原处理器。
 	admin.Use(h.Admin.Account.ScopedAdminKeyAccounts)
+	admin.Use(h.Admin.Account.InitialOAuthProxyGuard)
 	registerQQBotAdminRoutes(admin, h)
 	if h.Lottery != nil {
 		lottery := admin.Group("/lottery")
@@ -226,6 +227,7 @@ func registerContentModerationRoutes(admin *gin.RouterGroup, h *handler.Handlers
 	{
 		risk.GET("/config", h.Admin.ContentModeration.GetConfig)
 		risk.PUT("/config", h.Admin.ContentModeration.UpdateConfig)
+		risk.GET("/accounts/search", h.Admin.ContentModeration.SearchAccounts)
 		risk.POST("/api-keys/test", h.Admin.ContentModeration.TestAPIKeys)
 		risk.GET("/status", h.Admin.ContentModeration.GetStatus)
 		risk.GET("/safety-prompt/config", h.Admin.ContentModeration.GetSafetyPromptConfig)
@@ -258,6 +260,11 @@ func registerOpsRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	{
 		// AI observe mode uses a separate bounded companion service. These routes
 		// deliberately grant no production account/scheduling mutation capability.
+		ops.GET("/ai/foundation", h.Admin.Ops.GetAIOpsFoundation)
+		ops.GET("/ai/fallback-policy", h.Admin.Ops.GetAIOpsFallback)
+		ops.PUT("/ai/fallback-policy", h.Admin.Ops.SaveAIOpsFallback)
+		ops.GET("/ai/incidents", h.Admin.Ops.GetAIOpsIncidents)
+		ops.POST("/ai/investigations", h.Admin.Ops.InvestigateAIOpsIncident)
 		ops.GET("/ai/status", h.Admin.Ops.GetAIOpsStatus)
 		ops.GET("/ai/runs", h.Admin.Ops.ListAIOpsRuns)
 		ops.GET("/ai/runs/:id", h.Admin.Ops.GetAIOpsRun)
@@ -384,6 +391,7 @@ func registerUserManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	users := admin.Group("/users")
 	{
 		users.GET("", h.Admin.User.List)
+		users.GET("/live-usage", h.Admin.User.GetLiveUsage)
 		users.GET("/:id", h.Admin.User.GetByID)
 		users.POST("/:id/auth-identities", h.Admin.User.BindAuthIdentity)
 		users.POST("", h.Admin.User.Create)
@@ -778,6 +786,10 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		// 面板 API 限流配置
 		adminSettings.GET("/panel-rate-limit", h.Admin.Setting.GetPanelRateLimitSettings)
 		adminSettings.PUT("/panel-rate-limit", h.Admin.Setting.UpdatePanelRateLimitSettings)
+
+		// 站点主题（主色/中性色/圆角/字体/默认明暗）
+		adminSettings.GET("/theme", h.Admin.Setting.GetSiteTheme)
+		adminSettings.PUT("/theme", h.Admin.Setting.UpdateSiteTheme)
 		// 流超时处理配置
 		adminSettings.GET("/stream-timeout", h.Admin.Setting.GetStreamTimeoutSettings)
 		adminSettings.PUT("/stream-timeout", h.Admin.Setting.UpdateStreamTimeoutSettings)

@@ -23,7 +23,13 @@ func TestIssue1126SharedHandshakeCredentialState(t *testing.T) {
 		{name: "invalidated", body: `{"error":{"type":"authentication_error","code":"token_invalidated"}}`, wantError: 1},
 		{name: "revoked", body: `{"error":{"code":"token_revoked"}}`, wantError: 1},
 		{name: "normalized_revocation", body: `{"error":{"code":" TOKEN_REVOKED "}}`, wantError: 1},
-		{name: "refreshable", body: `{"error":{"code":"invalid_token"}}`, wantTemp: 1, wantInvalidation: 1},
+		{name: "refreshable", body: `{"error":{"code":"invalid_token"}}`, wantError: 1, wantInvalidation: 1},
+		{name: "access_token_invalid", body: `{"error":{"code":"access_token_invalid"}}`, wantError: 1, wantInvalidation: 1},
+		{name: "invalid_credentials", body: `{"error":{"code":"invalid_credentials"}}`, wantError: 1, wantInvalidation: 1},
+		{name: "credential_invalid", body: `{"error":{"code":"credential_invalid"}}`, wantError: 1, wantInvalidation: 1},
+		{name: "invalid_api_key", body: `{"error":{"code":"invalid_api_key"}}`, wantError: 1, wantInvalidation: 1},
+		{name: "api_key_disabled", body: `{"error":{"code":"api_key_disabled"}}`, wantError: 1, wantInvalidation: 1},
+		{name: "credential_proxy_header", body: `{"error":{"code":"invalid_credentials"}}`, headers: http.Header{"Proxy-Authenticate": {"fixture"}}},
 		{name: "proxy_header", body: `{"error":{"code":"token_revoked"}}`, headers: http.Header{"Proxy-Authenticate": {"fixture"}}},
 		{name: "proxy_code", body: `{"error":{"code":"proxy_authentication_required"}}`},
 		{name: "generic_authentication", body: `{"error":{"type":"authentication_error"}}`},
@@ -34,7 +40,7 @@ func TestIssue1126SharedHandshakeCredentialState(t *testing.T) {
 		{name: "duplicate_code", body: `{"error":{"code":"invalid_token","code":"token_revoked"}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := &rateLimitAccountRepoStub{}
+			repo := &issue1126AuthRepo{}
 			invalidator := &tokenCacheInvalidatorRecorder{}
 			s := &OpenAIGatewayService{rateLimitService: NewRateLimitService(repo, nil, &config.Config{}, nil, nil)}
 			s.rateLimitService.SetTokenCacheInvalidator(invalidator)

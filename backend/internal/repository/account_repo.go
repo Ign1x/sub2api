@@ -144,7 +144,7 @@ func (r *accountRepository) Create(ctx context.Context, account *service.Account
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
 		return scoped.Create(ctx, account)
 	}
-	if account != nil && account.InitialAPIKeyDisposition != nil {
+	if account != nil && (account.InitialAPIKeyDisposition != nil || len(account.InitialProxyIDs) > 0) {
 		groups := make([]service.AccountGroup, 0, len(account.GroupIDs))
 		for _, id := range account.GroupIDs {
 			groups = append(groups, service.AccountGroup{GroupID: id, Priority: 50})
@@ -189,6 +189,11 @@ func createAccountRecord(ctx context.Context, client *dbent.Client, account *ser
 		account.Schedulable = false
 	}
 
+	if len(account.InitialProxyIDs) > 0 {
+		if err := allocateInitialStaticProxy(ctx, client, account); err != nil {
+			return err
+		}
+	}
 	account.Extra = copyJSONMap(account.Extra)
 	delete(account.Extra, service.OAuthDegradationActionExtraKey)
 	if account.Platform == service.PlatformDeepseek {
@@ -474,6 +479,7 @@ func (r *accountRepository) GetByIDs(ctx context.Context, ids []int64) ([]*servi
 		if entAcc.Edges.Proxy != nil {
 			out.Proxy = proxyEntityToService(entAcc.Edges.Proxy)
 		}
+		out.GuardInitialProxy()
 
 		if groups, ok := groupsByAccount[entAcc.ID]; ok {
 			out.Groups = groups
@@ -967,6 +973,9 @@ func lockAndMergeAccountProbeExtra(
 		}
 	}
 	extra := service.MergeOpenAICodexTicketExtra(copyJSONMap(normalizeJSONMap(account.Extra)), currentExtra)
+	if required, _ := currentExtra[service.OAuthInitialProxyRequiredExtraKey].(bool); required {
+		extra[service.OAuthInitialProxyRequiredExtraKey] = true
+	}
 	if identityUnchanged {
 		extra = preserveCommittedCodexUsage(extra, currentExtra)
 	}
@@ -1798,8 +1807,20 @@ func (r *accountRepository) ListOAuthRefreshCandidatePage(ctx context.Context, o
 			AND platform = ANY($1)
 			AND id > $2`
 	if options.ActiveOnly {
-		query += `
+		if options.IncludeRecoverableAuthFailures {
+			query += `
+			AND (status = 'active' OR (status = 'error' AND platform = 'openai' AND type = 'oauth'
+				AND parent_account_id IS NULL
+				AND error_message = 'Authentication failed (401): awaiting credential refresh and validation'
+				AND extra #>> '{recoverable_auth_failure,category}' = 'recoverable_auth_failure'
+				AND extra #>> '{recoverable_auth_failure,code}' IN ('invalid_token', 'access_token_invalid')
+				AND extra #>> '{recoverable_auth_failure,stage}' = 'upstream_auth'
+				AND extra #>> '{recoverable_auth_failure,action}' = 'refresh_token'
+				AND extra #>> '{recoverable_auth_failure,event_id}' <> ''))`
+		} else {
+			query += `
 			AND status = 'active'`
+		}
 	}
 	if options.IncludeSetupToken {
 		query += `
@@ -1980,6 +2001,7 @@ func (r *accountRepository) SetError(ctx context.Context, id int64, errorMsg str
 		UPDATE accounts
 		SET status = $2,
 			error_message = $3,
+			extra = extra - 'recoverable_auth_failure',
 			schedulable = CASE WHEN platform = $4 AND type = $5 THEN schedulable ELSE FALSE END,
 			updated_at = NOW()
 		WHERE id = $1 AND deleted_at IS NULL
@@ -4178,6 +4200,7 @@ func (r *accountRepository) accountsToService(ctx context.Context, accounts []*d
 				out.Proxy = proxy
 			}
 		}
+		out.GuardInitialProxy()
 		out.ProxyFallbackOriginID = acc.ProxyFallbackOriginID
 		if acc.ProxyFallbackOriginID != nil {
 			if op, ok := proxyMap[*acc.ProxyFallbackOriginID]; ok && op != nil {

@@ -121,6 +121,9 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 
 // Forward 转发请求到Claude API
 func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, parsed *ParsedRequest) (result *ForwardResult, err error) {
+	if err := account.ValidateInitialProxy(); err != nil {
+		return nil, err
+	}
 	defer func() {
 		// Neither native reader may replenish a consumed recovery budget through
 		// an outer same-account retry or account switch.
@@ -158,6 +161,35 @@ func (s *GatewayService) forwardMessages(ctx context.Context, c *gin.Context, ac
 	startTime := time.Now()
 	if parsed == nil {
 		return nil, fmt.Errorf("parse request: empty request")
+	}
+	// Byte-exact payload passthrough cannot share a request with the internal
+	// synchronous stream-up bridge: that bridge needs SSE assembly and failover.
+	if account.IsAnthropicPayloadPassthroughEnabled() && !anthropicNonstreamToStreamBridgeActive(ctx) {
+		// Authentication, group admission and moderation above still apply. Body
+		// preparation, model aliases and emulation belong only to compatibility mode.
+		if c != nil {
+			policy := s.evaluateBetaPolicy(ctx, c.GetHeader("anthropic-beta"), account, parsed.Model)
+			if policy.blockErr != nil {
+				return nil, policy.blockErr
+			}
+			for token := range policy.filterSet {
+				if containsBetaToken(c.GetHeader("anthropic-beta"), token) {
+					return nil, &BetaBlockedError{Message: "Anthropic passthrough cannot remove a beta token required by the configured policy"}
+				}
+			}
+		}
+		beginUpstreamResponseModelObservation(c)
+		result, err := s.forwardAnthropicAPIKeyPassthroughWithInput(ctx, c, account, anthropicPassthroughForwardInput{
+			Body: parsed.Body.Bytes(), Parsed: parsed, RequestModel: parsed.Model,
+			OriginalModel: parsed.Model, RequestStream: parsed.Stream, StartTime: startTime,
+		})
+		if result != nil {
+			result.ServiceTier = anthropicSpeedServiceTier(account, parsed.Speed, parsed.Model)
+			if account.IsCacheTTLBillingFromRequestEnabled() {
+				result.RequestedCacheTTL = requestedAnthropicCacheTTL(bytes.TrimPrefix(parsed.Body.Bytes(), []byte{0xef, 0xbb, 0xbf}))
+			}
+		}
+		return result, err
 	}
 	// API-key mappings and OAuth native IDs are resolved before mimicry.
 	if body := filterDeepSeekRequest(parsed.Body.Bytes(), account); !bytes.Equal(body, parsed.Body.Bytes()) {
@@ -215,7 +247,7 @@ func (s *GatewayService) forwardMessages(ctx context.Context, c *gin.Context, ac
 				passthroughModel = mappedModel
 			}
 		}
-		return s.forwardAnthropicAPIKeyPassthroughWithInput(ctx, c, account, anthropicPassthroughForwardInput{
+		return s.forwardAnthropicAPIKeyCompatibilityWithInput(ctx, c, account, anthropicPassthroughForwardInput{
 			Body:          passthroughBody,
 			Parsed:        parsed,
 			RequestModel:  passthroughModel,
@@ -1207,7 +1239,25 @@ func (s *GatewayService) sseStreamErrorEventFailover(ctx context.Context, c *gin
 	if errorType == "stream_incomplete" {
 		semanticStatus = http.StatusBadGateway
 	}
-	if !outputStarted && errorType == "overloaded_error" {
+	walletFailure := false
+	if account != nil && resp != nil {
+		kind, _ := classifyAccountOpsFailure(account.Platform, semanticStatus, resp.Header, body)
+		walletFailure = kind == "balance_low"
+	}
+	if walletFailure {
+		// Relays can report wallet errors under unrecognised SSE error types.
+		// Reuse explicit temporary rules with the existing semantic 403; never
+		// turn this observation into a permanent/manual schedulable mutation.
+		// Pool accounts also honour explicit rules, as in CheckErrorPolicy.
+		if s != nil && s.rateLimitService != nil && s.rateLimitService.accountRepo != nil && account.ShouldHandleErrorCode(semanticStatus) {
+			policyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if outputStarted {
+				policyCtx = withTempUnschedStreamPhase(policyCtx, tempUnschedPhaseMidStreamOptIn)
+			}
+			_ = s.rateLimitService.attemptTempUnschedulable(policyCtx, account, semanticStatus, body, model)
+		}
+	} else if !outputStarted && errorType == "overloaded_error" {
 		semanticStatus = 529
 		syntheticResp := &http.Response{
 			StatusCode: semanticStatus,

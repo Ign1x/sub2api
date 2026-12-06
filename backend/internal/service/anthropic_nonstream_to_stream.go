@@ -24,6 +24,23 @@ func (a *Account) IsAnthropicNonstreamToStreamEnabled() bool {
 	return enabled
 }
 
+// anthropicNonstreamToStreamContextKey marks the internal stream-up shift so
+// forwardMessages never routes it through byte-exact payload passthrough. That
+// mode forgoes this adapter's SSE assembly and failover contract, so the two
+// features cannot share one upstream request.
+type anthropicNonstreamToStreamContextKey struct{}
+
+func withAnthropicNonstreamToStreamBridge(ctx context.Context) context.Context {
+	return context.WithValue(ctx, anthropicNonstreamToStreamContextKey{}, true)
+}
+
+// anthropicNonstreamToStreamBridgeActive reports whether the current request is
+// an internally generated streaming attempt for a synchronous caller.
+func anthropicNonstreamToStreamBridgeActive(ctx context.Context) bool {
+	active, _ := ctx.Value(anthropicNonstreamToStreamContextKey{}).(bool)
+	return active
+}
+
 // Keep the ordinary streaming path's auth, model mapping, timeouts, cancellation
 // and usage accounting. Its SSE output is bounded and assembled locally; the
 // original writer (including JSON keepalives) still belongs to the sync client.
@@ -39,7 +56,7 @@ func (s *GatewayService) forwardAnthropicNonstreamToStream(ctx context.Context, 
 	}
 	upstream.Stream = true
 	upstream.OnUpstreamAccepted = parsed.OnUpstreamAccepted
-	forwardCtx, cancel := context.WithCancel(ctx)
+	forwardCtx, cancel := context.WithCancel(withAnthropicNonstreamToStreamBridge(ctx))
 	defer cancel()
 	original := c.Writer
 	capture := &anthropicBufferedWriter{ResponseWriter: original, header: original.Header().Clone(), status: http.StatusOK, size: -1, limit: resolveUpstreamResponseReadLimit(s.cfg), cancel: cancel}

@@ -838,6 +838,37 @@ describe('admin UsageView errors tab filter forwarding', () => {
     vi.useRealTimers()
   })
 
+  it('opens a fixed email report directly on errors with exact encoded dimensions', async () => {
+    Object.assign(routeQuery, { tab: 'errors', start_date: '2026-12-04T09:32:00.123Z', end_date: '2026-12-04T09:37:00.123Z', account_id: '42', group_id: '7', model: 'model/a + 漢', platform: 'openai', error_code: 'rate_limit_exceeded', reason_key: 'b'.repeat(32), report_key: 'a'.repeat(32), client_status: '200', upstream_status: '0', report_balance_mode: 'collapse' })
+    const wrapper = mount(UsageView, { global: { stubs: {
+      AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
+      UsageTable: true, UsageExportProgress: true, UsageCleanupDialog: true, UserBalanceHistoryModal: true,
+      Pagination: true, Select: true, DateRangePicker: true, Icon: true, TokenUsageTrend: true,
+      ModelDistributionChart: true, GroupDistributionChart: true, EndpointDistributionChart: true,
+      UserTokenRanking: true, OpsErrorLogTable: true, OpsErrorDetailModal: true,
+    } } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="error-request-insights"]').exists()).toBe(true)
+    expect(listErrorLogs).toHaveBeenCalledWith(expect.objectContaining({
+      usage_insights: true, view: 'all', account_id: 42, group_id: 7, model: 'model/a + 漢', platform: 'openai',
+      start_time: '2026-12-04T09:32:00.123Z', end_time: '2026-12-04T09:37:00.123Z',
+      error_code: 'rate_limit_exceeded', reason_key: 'b'.repeat(32), report_key: 'a'.repeat(32),
+      client_status: 200, upstream_status: 0, report_balance_mode: 'collapse',
+    }))
+    const vm = wrapper.vm as any
+    vm.filters.status_code = 403
+    vm.filters.api_key_id = 999
+    vm.filters.error_phase = 'request'
+    vm.errPage = 4
+    vm.applyRouteQueryFilters()
+    await vm.refreshData()
+    await flushPromises()
+    expect(listErrorLogs.mock.lastCall?.[0].end_time).toBe('2026-12-04T09:37:00.123Z')
+    expect(listErrorLogs.mock.lastCall?.[0]).toMatchObject({ page: 1, api_key_id: undefined, status_codes: undefined, phase: undefined })
+    wrapper.unmount()
+    for (const key of Object.keys(routeQuery)) delete routeQuery[key]
+  })
+
   it('forwards model/account_id/group_id to listErrorLogs on the errors tab', async () => {
     const wrapper = mount(UsageView, {
       global: { stubs: {
@@ -866,10 +897,30 @@ describe('admin UsageView errors tab filter forwarding', () => {
 
     expect(listErrorLogs).toHaveBeenCalledWith(expect.objectContaining({
       view: 'all',
+      usage_insights: true,
       model: 'gpt-5.3-codex',
       account_id: 7,
       group_id: 3,
     }))
+    expect(wrapper.find('[data-testid="error-request-insights"]').exists()).toBe(true)
+    expect(wrapper.findComponent(UsageStatsCards).exists()).toBe(false)
+    expect(wrapper.findComponent(TokenUsageTrend).exists()).toBe(false)
+    const usageCalls = list.mock.calls.length
+    const chartCalls = getSnapshotV2.mock.calls.length
+    vm.filters.status_code = 403
+    await vm.refreshData()
+    await flushPromises()
+    expect(listErrorLogs.mock.lastCall?.[0].status_codes).toBe('403')
+    expect(list.mock.calls.length).toBe(usageCalls)
+    expect(getSnapshotV2.mock.calls.length).toBe(chartCalls)
+    await tabs[2].trigger('click')
+    await flushPromises()
+    expect(getSnapshotV2.mock.calls.length).toBeGreaterThan(chartCalls)
+    await tabs[0].trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="error-request-insights"]').exists()).toBe(false)
+    expect(wrapper.findComponent(UsageStatsCards).exists()).toBe(true)
+    wrapper.unmount()
   })
 })
 
@@ -932,7 +983,7 @@ describe('admin UsageView ranking tab', () => {
   })
 })
 
-describe('admin UsageView model audit export', () => {
+describe('admin UsageView Excel export', () => {
 	beforeEach(() => {
 		vi.useFakeTimers()
 		list.mockReset().mockResolvedValue({ items: [], total: 0, pages: 0 })
@@ -1000,6 +1051,29 @@ describe('admin UsageView model audit export', () => {
 		expect(cacheRateIndex).toBe(headers.indexOf('admin.usage.cacheCreationTokens') + 1)
 		expect(row[cacheRateIndex]).toBe('0%')
 		expect(saveAs).toHaveBeenCalledTimes(1)
+	})
+
+	it('exports numeric cost components for image and text-only requests', async () => {
+		exportList.mockResolvedValueOnce({
+			items: [
+				{ input_cost: 0.001, image_input_cost: 0.020, image_output_cost: 0.120, total_cost: 0.141 },
+				{ output_cost: 0.003, cache_read_cost: 0.002, cache_creation_cost: 0.004, total_cost: 0.009 },
+			],
+			total: 2,
+		})
+		const wrapper = mountRouteFilteredUsageView()
+		await (wrapper.vm as any).exportToExcel()
+
+		const headers = aoaToSheet.mock.calls[0][0][0]
+		const rows = sheetAddAoa.mock.calls[0][1]
+		const costColumns = [
+			'admin.usage.inputCost', 'admin.usage.outputCost', 'usage.imageInputCost',
+			'usage.imageOutputCost', 'admin.usage.cacheReadCost', 'admin.usage.cacheCreationCost',
+		].map(header => headers.indexOf(header))
+		expect(rows.map(row => costColumns.map(column => row[column]))).toEqual([
+			[0.001, 0, 0.020, 0.120, 0, 0],
+			[0, 0.003, 0, 0, 0.002, 0.004],
+		])
 	})
 })
 

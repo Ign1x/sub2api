@@ -726,7 +726,13 @@ type ForwardResult struct {
 	// UpstreamHeaders 是直接上游的响应头，用于按账户配置解析上游请求标识。
 	UpstreamHeaders http.Header
 	Usage           ClaudeUsage
-	Model           string
+	// UsageUnavailable preserves unknown metering; it must never create a zero-cost success.
+	UsageUnavailable bool
+	// Numeric zero and unknown remain distinct, including partial/cache-only usage.
+	PassthroughUsage   *AnthropicPayloadUsage
+	UsageIncomplete    bool
+	UpstreamHTTPStatus int
+	Model              string
 	// UpstreamModel is the actual upstream model after mapping.
 	// Prefer empty when it is identical to Model; persistence normalizes equal values away as no-op mappings.
 	UpstreamModel string
@@ -823,6 +829,7 @@ type GatewayFailureReason string
 // trigger account failover. Additive metadata keeps existing composite literals
 // source-compatible and preserves their legacy retry-next-account behavior.
 type UpstreamFailoverError struct {
+	openaiWSExplicitAccountRejection bool
 	// HTTP429RejectedBeforeExecution records a complete upstream HTTP 429 after
 	// provisional tool receipts are restored for a portable-history account switch.
 	HTTP429RejectedBeforeExecution bool
@@ -848,6 +855,12 @@ type UpstreamFailoverError struct {
 	ClientStatusCode         int
 	ClientMessage            string
 	StreamFailedFrame        *OpenAIStreamFailedFrame // 触发本次 failover 的流内 failed/error 帧；耗尽时用于错误透传规则匹配
+	// ConnectionResetBeforeOutput marks a connection reset/EOF observed after the
+	// upstream connection was established and before any byte reached the client.
+	// The request body is replayable, so it may be retried once on the same
+	// account over a fresh connection; the reset is not an account failure and
+	// must not trigger sticky-session escape or a schedule-result failure.
+	ConnectionResetBeforeOutput bool
 }
 
 func (e *UpstreamFailoverError) Error() string {
